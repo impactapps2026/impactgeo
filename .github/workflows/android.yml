@@ -16,25 +16,19 @@ jobs:
       - run: npx cap add android
       - name: Kunci tanda tangan tetap (agar update bisa dipasang tanpa hapus data)
         run: mkdir -p ~/.android && cp android-signing/debug.keystore ~/.android/debug.keystore
-      - name: Izin lokasi, kamera, penyimpanan & nomor versi
+      - name: Izin, ikon, splash & nomor versi
         run: |
           M=android/app/src/main/AndroidManifest.xml
-          sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n    <uses-feature android:name="android.hardware.location.gps" android:required="false"/>\n    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n    <application android:requestLegacyExternalStorage="true"#' $M
+          sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n    <uses-feature android:name="android.hardware.location.gps" android:required="false"/>\n    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n    <application android:requestLegacyExternalStorage="true"#' $M
           sed -i 's#<activity#<activity android:screenOrientation="portrait"#' $M
+          cp -r android-res/* android/app/src/main/res/
           G=android/app/build.gradle
-          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"2.0.${{ github.run_number }}\"/" $G
+          sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"3.0.${{ github.run_number }}\"/" $G
           grep -n "permission\|versionCode\|versionName" $M $G
-      - name: Ikon aplikasi
-        run: |
-          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-            R=android/app/src/main/res/mipmap-$d
-            cp icons/icon-192.png $R/ic_launcher.png; cp icons/icon-192.png $R/ic_launcher_round.png
-            cp icons/icon-512.png $R/ic_launcher_foreground.png
-          done
       - run: npx cap sync android
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
-      - run: mv android/app/build/outputs/apk/debug/app-debug.apk ImpactGeo-v2.0.${{ github.run_number }}.apk
+      - run: mv android/app/build/outputs/apk/debug/app-debug.apk ImpactGeo-v3.0.${{ github.run_number }}.apk
       - uses: actions/upload-artifact@v4
         with:
           name: ImpactGeo-apk
-          path: ImpactGeo-v2.0.${{ github.run_number }}.apk
+          path: ImpactGeo-v3.0.${{ github.run_number }}.apk

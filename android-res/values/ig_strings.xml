@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capacitor_background_geolocation_notification_channel_name">Rekam jalur</string>
+    <string name="capacitor_background_geolocation_notification_icon">mipmap/ic_launcher_monochrome</string>
+</resources>

@@ -1,168 +1,181 @@
-// Ekspor data: simpan file (APK & browser), GPX, GeoJSON, Shapefile, CSV.
-;(() => {
+// Ekspor data: simpan file (APK & browser), Shapefile dengan atribut lengkap, KML/KMZ, GPX, GeoJSON, CSV.
 'use strict'
-
+;(() => {
 const Native = {
   get on () { return !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform()) },
-  plugin (name) {
-    if (!this.on) return null
-    return (Capacitor.Plugins && Capacitor.Plugins[name]) || (Capacitor.registerPlugin ? Capacitor.registerPlugin(name) : null)
-  }
+  plugin (name) { if (!this.on) return null; return (Capacitor.Plugins && Capacitor.Plugins[name]) || null }
 }
+const b64 = blob => new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1] || ''); r.onerror = () => reject(r.error); r.readAsDataURL(blob) })
 
-function toBase64 (data) {
-  const blob = data instanceof Blob ? data : new Blob([data])
-  return new Promise((resolve, reject) => {
-    const r = new FileReader()
-    r.onload = () => resolve(String(r.result).split(',')[1])
-    r.onerror = () => reject(r.error)
-    r.readAsDataURL(blob)
-  })
-}
-
-// Simpan file. Di APK: tulis ke Documents/ImpactGeo lalu buka menu Bagikan.
-// Di browser: unduh biasa.
-async function saveFile (name, data, mime = 'application/octet-stream') {
+// Simpan file. APK: tulis bertahap ke Documents/ImpactGeo, cek, lalu tawarkan Bagikan. Browser: unduh.
+async function saveFile (name, data, mime = 'application/octet-stream', { share = true } = {}) {
+  const blob = data instanceof Blob ? data : new Blob(Array.isArray(data) ? data : [data], { type: mime })
   if (Native.on) {
     const FS = Native.plugin('Filesystem'), Share = Native.plugin('Share')
-    const b64 = await toBase64(data instanceof Blob ? data : new Blob([data], { type: mime }))
-    let uri = null, where = ''
-    try {
-      const r = await FS.writeFile({ path: 'ImpactGeo/' + name, data: b64, directory: 'DOCUMENTS', recursive: true })
-      uri = r.uri; where = 'Documents/ImpactGeo/' + name
-    } catch (e) {
-      const r = await FS.writeFile({ path: name, data: b64, directory: 'CACHE', recursive: true })
-      uri = r.uri
+    const CH = 3 * 1024 * 1024 // kelipatan 3 agar base64 tiap potong utuh
+    const write = async (directory, path) => {
+      for (let o = 0; o < Math.max(1, blob.size); o += CH) {
+        const part = await b64(blob.slice(o, o + CH))
+        if (o === 0) await FS.writeFile({ path, data: part, directory, recursive: true })
+        else await FS.appendFile({ path, data: part, directory })
+      }
+      const st = await FS.stat({ path, directory })
+      if (Math.abs((st.size || 0) - blob.size) > 4) throw new Error('Ukuran file tidak cocok')
+      return st.uri
     }
-    if (where) toast('Tersimpan di ' + where)
-    try { if (Share) await Share.share({ title: name, files: [uri], dialogTitle: 'Kirim atau simpan ' + name }) } catch (e) { /* dibatalkan pengguna */ }
-    return
+    let uri, where = ''
+    try { uri = await write('DOCUMENTS', 'ImpactGeo/' + name); where = 'Documents/ImpactGeo/' + name } catch (e) {
+      try { uri = await write('EXTERNAL', 'ImpactGeo/' + name); where = 'Android/data/…/ImpactGeo/' + name } catch (e2) { uri = await write('CACHE', name) }
+    }
+    toast(where ? 'Tersimpan: ' + where : 'File siap dibagikan', 4000)
+    if (share && Share) { try { await Share.share({ title: name, files: [uri], dialogTitle: 'Kirim / simpan ' + name }) } catch {} }
+    return where
   }
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type: mime }))
-  a.download = name; document.body.append(a); a.click(); a.remove()
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000)
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 120000)
   toast('Mengunduh ' + name)
+  return name
 }
 
-const esc = s => String(s ?? '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]))
-const iso = t => new Date(t).toISOString()
-
-function buildGPX ({ name, track, photos }) {
-  const ll = p => ' lat="' + p.lat.toFixed(7) + '" lon="' + p.lon.toFixed(7) + '"'
-  const ele = p => p.alt != null ? '<ele>' + p.alt.toFixed(1) + '</ele>' : ''
-  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="ImpactGeo Studio" xmlns="http://www.topografix.com/GPX/1/1">\n' +
-    '<metadata><name>' + esc(name) + '</name><time>' + iso(Date.now()) + '</time></metadata>\n' +
-    photos.map(p => '<wpt' + ll(p) + '>' + ele(p) + '<time>' + iso(p.epoch) + '</time><name>' + esc(p.code) + '</name><desc>' + esc(p.cat) + '</desc></wpt>').join('\n') +
-    '\n<trk><name>' + esc(name) + '</name>' + segments(track).map(seg => '<trkseg>' + seg.map(p => '<trkpt' + ll(p) + '>' + ele(p) + '<time>' + iso(p.t) + '</time></trkpt>').join('') + '</trkseg>').join('') + '</trk>\n</gpx>\n'
+// ZIP bertahap (tidak menyusun satu larik raksasa di memori)
+function zipStream () {
+  const chunks = []; let done, fail
+  const finished = new Promise((r, j) => { done = r; fail = j })
+  const z = new fflate.Zip((err, dat, final) => { if (err) return fail(err); chunks.push(dat); if (final) done(new Blob(chunks, { type: 'application/zip' })) })
+  return {
+    add (name, data, store = false) {
+      const u8 = typeof data === 'string' ? fflate.strToU8(data) : data
+      const f = store ? new fflate.ZipPassThrough(name) : new fflate.ZipDeflate(name, { level: 6 })
+      z.add(f); f.push(u8, true)
+    },
+    end () { z.end(); return finished }
+  }
 }
 
-// Pisahkan jalur saat dijeda (penanda seg)
-function segments (track) {
-  const out = []; let cur = []
-  for (const p of track) { if (p.seg && cur.length) { out.push(cur); cur = [] } cur.push(p) }
-  if (cur.length) out.push(cur)
-  return out
+const esc = s => String(s ?? '').replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]))
+const pad = n => String(n).padStart(2, '0')
+// waktu ISO lokal dengan zona (WITA default +08:00)
+function isoLocal (t, tz = 8) { const d = new Date(t + tz * 3600000); return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) + 'T' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + (tz >= 0 ? '+' : '-') + pad(Math.abs(tz)) + ':00' }
+const dateOnly = (t, tz) => isoLocal(t, tz).slice(0, 10), timeOnly = (t, tz) => isoLocal(t, tz).slice(11, 19)
+
+function segments (pts) { const out = []; let cur = []; for (const p of pts) { if (p.seg && cur.length) { out.push(cur); cur = [] } cur.push(p) } if (cur.length) out.push(cur); return out }
+
+// ---------- GPX ----------
+function buildGPX ({ title, tracks, photos, marks }) {
+  const ll = p => ' lat="' + p.lat.toFixed(7) + '" lon="' + p.lon.toFixed(7) + '"', ele = p => p.alt != null ? '<ele>' + (+p.alt).toFixed(1) + '</ele>' : ''
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="ImpactGeo Studio 3.0" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>' + esc(title) + '</name><time>' + new Date().toISOString() + '</time></metadata>\n' +
+    photos.map(p => '<wpt' + ll(p) + '>' + ele(p) + '<time>' + new Date(p.epoch).toISOString() + '</time><name>' + esc(p.code) + '</name><desc>' + esc(p.cat) + '</desc><sym>Camera</sym></wpt>').join('\n') + '\n' +
+    marks.map(m => '<wpt' + ll(m) + '>' + ele(m) + '<time>' + new Date(m.epoch).toISOString() + '</time><name>' + esc(m.name) + '</name><desc>' + esc([m.cat, m.note].filter(Boolean).join(' · ')) + '</desc><sym>Flag</sym></wpt>').join('\n') + '\n' +
+    tracks.map(t => '<trk><name>' + esc(t.name) + '</name>' + segments(t.points).map(s => '<trkseg>' + s.map(p => '<trkpt' + ll(p) + '>' + ele(p) + '<time>' + new Date(p.t).toISOString() + '</time></trkpt>').join('') + '</trkseg>').join('') + '</trk>').join('\n') + '\n</gpx>\n'
 }
 
-function buildGeoJSON ({ name, track, photos, session }) {
-  const features = photos.map(p => ({
-    type: 'Feature', geometry: { type: 'Point', coordinates: [+p.lon.toFixed(7), +p.lat.toFixed(7)] },
-    properties: { id_foto: p.code, jenis: p.cat, proyek: session.project, blok: session.block, waktu: new Date(p.epoch).toLocaleString('id-ID'), akurasi_m: Math.round(p.acc), elevasi_m: p.alt != null ? Math.round(p.alt) : null, foto: p.code + '.jpg' }
-  }))
-  const segs = segments(track).filter(s => s.length > 1)
-  if (segs.length) features.unshift({
-    type: 'Feature',
-    geometry: { type: 'MultiLineString', coordinates: segs.map(s => s.map(p => [+p.lon.toFixed(7), +p.lat.toFixed(7)])) },
-    properties: { nama: name, jarak_m: Math.round(session.distance), durasi: Geo.fmtDur(session.activeMs), mulai: track[0] && iso(track[0].t), selesai: track.length && iso(track[track.length - 1].t) }
-  })
-  return JSON.stringify({ type: 'FeatureCollection', name, features }, null, 1)
+// ---------- GeoJSON ----------
+function buildGeoJSON ({ title, tracks, photos, marks, rowsPhoto, rowsMark }) {
+  const f = []
+  for (const t of tracks) { const segs = segments(t.points).filter(s => s.length > 1); if (segs.length) f.push({ type: 'Feature', geometry: { type: 'MultiLineString', coordinates: segs.map(s => s.map(p => [+p.lon.toFixed(7), +p.lat.toFixed(7)])) }, properties: trackRow(t) }) }
+  photos.forEach((p, i) => f.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [+p.lon.toFixed(7), +p.lat.toFixed(7)] }, properties: rowsPhoto[i] }))
+  marks.forEach((m, i) => f.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [+m.lon.toFixed(7), +m.lat.toFixed(7)] }, properties: rowsMark[i] }))
+  return JSON.stringify({ type: 'FeatureCollection', name: title, crs: { type: 'name', properties: { name: 'urn:ogc:def:crs:OGC:1.3:CRS84' } }, features: f }, null, 1)
+}
+
+// ---------- KML ----------
+function buildKML ({ title, tracks, photos, marks, rowsPhoto, rowsMark, withImages }) {
+  const table = r => '<table border="1" cellpadding="3" style="border-collapse:collapse;font-size:12px">' + Object.entries(r).filter(([k, v]) => v !== '' && v != null && k !== 'FOTO').map(([k, v]) => '<tr><td><b>' + esc(k) + '</b></td><td>' + esc(v) + '</td></tr>').join('') + '</table>'
+  const coord = p => p.lon.toFixed(7) + ',' + p.lat.toFixed(7) + ',' + (p.alt != null ? (+p.alt).toFixed(1) : 0)
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>' + esc(title) + '</name>' +
+    '<Style id="trk"><LineStyle><color>ffd03669</color><width>4</width></LineStyle></Style>' +
+    '<Style id="foto"><IconStyle><color>ff2ea9f7</color><Icon><href>http://maps.google.com/mapfiles/kml/shapes/camera.png</href></Icon></IconStyle></Style>' +
+    '<Style id="titik"><IconStyle><color>ffd03669</color><Icon><href>http://maps.google.com/mapfiles/kml/paddle/purple-circle.png</href></Icon></IconStyle></Style>' +
+    '<Folder><name>Jalur tracking</name>' + tracks.map(t => { const segs = segments(t.points).filter(s => s.length > 1); return segs.length ? '<Placemark><name>' + esc(t.name) + '</name><description><![CDATA[' + table(trackRow(t)) + ']]></description><styleUrl>#trk</styleUrl><MultiGeometry>' + segs.map(s => '<LineString><tessellate>1</tessellate><coordinates>' + s.map(coord).join(' ') + '</coordinates></LineString>').join('') + '</MultiGeometry></Placemark>' : '' }).join('') + '</Folder>' +
+    '<Folder><name>Foto geotag</name>' + photos.map((p, i) => '<Placemark><name>' + esc(p.code) + '</name><TimeStamp><when>' + new Date(p.epoch).toISOString() + '</when></TimeStamp><description><![CDATA[' + (withImages ? '<img src="foto/' + esc(p.code) + '.jpg" width="360"><br>' : '') + table(rowsPhoto[i]) + ']]></description><styleUrl>#foto</styleUrl><Point><coordinates>' + coord(p) + '</coordinates></Point></Placemark>').join('') + '</Folder>' +
+    '<Folder><name>Titik lapangan</name>' + marks.map((m, i) => '<Placemark><name>' + esc(m.name) + '</name><description><![CDATA[' + table(rowsMark[i]) + ']]></description><styleUrl>#titik</styleUrl><Point><coordinates>' + coord(m) + '</coordinates></Point></Placemark>').join('') + '</Folder>' +
+    '</Document></kml>\n'
 }
 
 // ---------- Shapefile ----------
 const PRJ = 'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.0174532925199433]]'
-const enc = s => new TextEncoder().encode(String(s ?? ''))
-
+const u8 = s => new TextEncoder().encode(String(s ?? ''))
+// fields: [nama, tipe 'C'|'N'|'D', panjang, desimal]
 function dbf (fields, rows) {
-  const h = 33 + 32 * fields.length, r = 1 + fields.reduce((s, f) => s + f[1], 0)
+  const h = 33 + 32 * fields.length, r = 1 + fields.reduce((s, f) => s + f[2], 0)
   const db = new Uint8Array(h + rows.length * r + 1), v = new DataView(db.buffer), today = new Date()
-  db.set([3, today.getFullYear() - 1900, today.getMonth() + 1, today.getDate()])
-  v.setUint32(4, rows.length, true); v.setUint16(8, h, true); v.setUint16(10, r, true)
-  fields.forEach(([name, len, dec], j) => { const a = 32 + j * 32; db.set(enc(name).slice(0, 10), a); db[a + 11] = dec != null ? 78 : 67; db[a + 16] = len; db[a + 17] = dec || 0 })
+  db.set([3, today.getFullYear() - 1900, today.getMonth() + 1, today.getDate()]); v.setUint32(4, rows.length, true); v.setUint16(8, h, true); v.setUint16(10, r, true); db[29] = 0x57
+  fields.forEach(([name, type, len, dec], j) => { const a = 32 + j * 32; db.set(u8(name).slice(0, 10), a); db[a + 11] = type.charCodeAt(0); db[a + 16] = len; db[a + 17] = dec || 0 })
   db[h - 1] = 13; db.fill(32, h); db[db.length - 1] = 26
   rows.forEach((row, i) => {
     let off = h + r * i + 1
-    row.forEach((value, j) => {
-      const [, len, dec] = fields[j]
-      let s = value == null ? '' : dec != null ? (+value).toFixed(dec) : String(value)
-      s = dec != null ? s.padStart(len).slice(-len) : s
-      db.set(enc(s).slice(0, len), off); off += len
+    fields.forEach(([name, type, len, dec]) => {
+      const val = row[name]
+      let bytes
+      if (val == null || val === '' || (type === 'N' && !isFinite(+val))) bytes = new Uint8Array(0)
+      else if (type === 'N') bytes = u8((+val).toFixed(dec || 0).padStart(len).slice(-len))
+      else if (type === 'D') bytes = u8(String(val).replace(/-/g, '').slice(0, 8))
+      else { bytes = u8(val); while (bytes.length > len) { const s = new TextDecoder().decode(bytes.slice(0, len)).replace(/\uFFFD$/, ''); bytes = u8(s) } }
+      db.set(bytes.slice(0, len), off); off += len
     })
   })
   return db
 }
-
-function shpHeader (view, type, sizeBytes, bbox) {
-  view.setInt32(0, 9994); view.setInt32(24, sizeBytes / 2); view.setInt32(28, 1000, true); view.setInt32(32, type, true)
-  bbox.forEach((b, i) => view.setFloat64(36 + 8 * i, b, true))
-}
-
+function shpHeader (view, type, size, bbox) { view.setInt32(0, 9994); view.setInt32(24, size / 2); view.setInt32(28, 1000, true); view.setInt32(32, type, true); bbox.forEach((b, i) => view.setFloat64(36 + 8 * i, b, true)) }
+const bb = pts => pts.length ? [Math.min(...pts.map(p => p.lon)), Math.min(...pts.map(p => p.lat)), Math.max(...pts.map(p => p.lon)), Math.max(...pts.map(p => p.lat))] : [0, 0, 0, 0]
 function pointShp (base, pts, fields, rows) {
-  const n = pts.length, xs = pts.map(p => p.lon), ys = pts.map(p => p.lat)
-  const bbox = n ? [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] : [0, 0, 0, 0]
+  const n = pts.length, bbox = bb(pts)
   const shp = new DataView(new ArrayBuffer(100 + n * 28)), shx = new DataView(new ArrayBuffer(100 + n * 8))
   shpHeader(shp, 1, 100 + n * 28, bbox); shpHeader(shx, 1, 100 + n * 8, bbox)
-  pts.forEach((p, i) => {
-    const o = 100 + 28 * i
-    shx.setInt32(100 + i * 8, o / 2); shx.setInt32(104 + i * 8, 10)
-    shp.setInt32(o, i + 1); shp.setInt32(o + 4, 10); shp.setInt32(o + 8, 1, true)
-    shp.setFloat64(o + 12, p.lon, true); shp.setFloat64(o + 20, p.lat, true)
-  })
-  return { [base + '.shp']: new Uint8Array(shp.buffer), [base + '.shx']: new Uint8Array(shx.buffer), [base + '.dbf']: dbf(fields, rows), [base + '.prj']: enc(PRJ), [base + '.cpg']: enc('UTF-8') }
+  pts.forEach((p, i) => { const o = 100 + 28 * i; shx.setInt32(100 + i * 8, o / 2); shx.setInt32(104 + i * 8, 10); shp.setInt32(o, i + 1); shp.setInt32(o + 4, 10); shp.setInt32(o + 8, 1, true); shp.setFloat64(o + 12, p.lon, true); shp.setFloat64(o + 20, p.lat, true) })
+  return { [base + '.shp']: new Uint8Array(shp.buffer), [base + '.shx']: new Uint8Array(shx.buffer), [base + '.dbf']: dbf(fields, rows), [base + '.prj']: u8(PRJ), [base + '.cpg']: u8('UTF-8') }
 }
-
-function lineShp (base, lines, fields, rows) { // lines: [[ [ {lat,lon} ] parts ]]
+function lineShp (base, lines, fields, rows) { // lines: [[part[{lat,lon}]]]
   const recLen = parts => 44 + 4 * parts.length + 16 * parts.reduce((s, p) => s + p.length, 0)
-  const all = lines.flat(2), xs = all.map(p => p.lon), ys = all.map(p => p.lat)
-  const bb = pts => [Math.min(...pts.map(p => p.lon)), Math.min(...pts.map(p => p.lat)), Math.max(...pts.map(p => p.lon)), Math.max(...pts.map(p => p.lat))]
   const total = 100 + lines.reduce((s, parts) => s + 8 + recLen(parts), 0)
-  const shp = new DataView(new ArrayBuffer(total)), shx = new DataView(new ArrayBuffer(100 + 8 * lines.length))
-  const bbox = all.length ? [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] : [0, 0, 0, 0]
+  const shp = new DataView(new ArrayBuffer(total)), shx = new DataView(new ArrayBuffer(100 + 8 * lines.length)), bbox = bb(lines.flat(2))
   shpHeader(shp, 3, total, bbox); shpHeader(shx, 3, 100 + 8 * lines.length, bbox)
   let o = 100
   lines.forEach((parts, i) => {
     const len = recLen(parts), pts = parts.flat()
-    shx.setInt32(100 + i * 8, o / 2); shx.setInt32(104 + i * 8, len / 2)
-    shp.setInt32(o, i + 1); shp.setInt32(o + 4, len / 2)
-    let q = o + 8
-    shp.setInt32(q, 3, true); bb(pts).forEach((b, k) => shp.setFloat64(q + 4 + 8 * k, b, true))
-    shp.setInt32(q + 36, parts.length, true); shp.setInt32(q + 40, pts.length, true)
+    shx.setInt32(100 + i * 8, o / 2); shx.setInt32(104 + i * 8, len / 2); shp.setInt32(o, i + 1); shp.setInt32(o + 4, len / 2)
+    const q = o + 8; shp.setInt32(q, 3, true); bb(pts).forEach((b, k) => shp.setFloat64(q + 4 + 8 * k, b, true)); shp.setInt32(q + 36, parts.length, true); shp.setInt32(q + 40, pts.length, true)
     let idx = 0; parts.forEach((part, k) => { shp.setInt32(q + 44 + 4 * k, idx, true); idx += part.length })
-    let pq = q + 44 + 4 * parts.length
-    pts.forEach(p => { shp.setFloat64(pq, p.lon, true); shp.setFloat64(pq + 8, p.lat, true); pq += 16 })
+    let pq = q + 44 + 4 * parts.length; pts.forEach(p => { shp.setFloat64(pq, p.lon, true); shp.setFloat64(pq + 8, p.lat, true); pq += 16 })
     o += 8 + len
   })
-  return { [base + '.shp']: new Uint8Array(shp.buffer), [base + '.shx']: new Uint8Array(shx.buffer), [base + '.dbf']: dbf(fields, rows), [base + '.prj']: enc(PRJ), [base + '.cpg']: enc('UTF-8') }
+  return { [base + '.shp']: new Uint8Array(shp.buffer), [base + '.shx']: new Uint8Array(shx.buffer), [base + '.dbf']: dbf(fields, rows), [base + '.prj']: u8(PRJ), [base + '.cpg']: u8('UTF-8') }
 }
 
-const POINT_FIELDS = [['ID_FOTO', 24], ['JENIS', 40], ['PROYEK', 40], ['BLOK', 20], ['WAKTU', 30], ['LON', 14, 7], ['LAT', 14, 7], ['AKURASI_M', 8, 1], ['ELEV_M', 9, 1], ['FOTO', 40]]
-function photoRows (photos, session) {
-  return photos.map(p => [p.code, p.cat, session.project, session.block, new Date(p.epoch).toLocaleString('id-ID'), p.lon, p.lat, p.acc, p.alt, p.code + '.jpg'])
+// ---------- skema atribut ----------
+const PHOTO_FIELDS = [['ID_FOTO', 'C', 20], ['JENIS', 'C', 40], ['KODE', 'C', 6], ['PROYEK', 'C', 60], ['BLOK', 'C', 30], ['LATITUDE', 'N', 13, 7], ['LONGITUDE', 'N', 13, 7], ['X_UTM', 'N', 12, 2], ['Y_UTM', 'N', 12, 2], ['ZONA_UTM', 'C', 4], ['KOORD_DMS', 'C', 50], ['AKURASI_M', 'N', 7, 1], ['ELEVASI_M', 'N', 8, 1], ['AZIMUT', 'N', 4, 0], ['TANGGAL', 'D', 8], ['JAM', 'C', 8], ['WAKTU_ISO', 'C', 25], ['PETUGAS', 'C', 40], ['CATATAN', 'C', 254], ['FOTO', 'C', 80]]
+const MARK_FIELDS = [['NAMA', 'C', 40], ['KATEGORI', 'C', 40], ['PROYEK', 'C', 60], ['BLOK', 'C', 30], ['LATITUDE', 'N', 13, 7], ['LONGITUDE', 'N', 13, 7], ['X_UTM', 'N', 12, 2], ['Y_UTM', 'N', 12, 2], ['ZONA_UTM', 'C', 4], ['KOORD_DMS', 'C', 50], ['AKURASI_M', 'N', 7, 1], ['ELEVASI_M', 'N', 8, 1], ['N_RATA', 'N', 4, 0], ['TANGGAL', 'D', 8], ['JAM', 'C', 8], ['WAKTU_ISO', 'C', 25], ['PETUGAS', 'C', 40], ['CATATAN', 'C', 254]]
+const TRACK_FIELDS = [['NAMA', 'C', 60], ['PROYEK', 'C', 60], ['BLOK', 'C', 30], ['PANJANG_M', 'N', 12, 1], ['DURASI', 'C', 10], ['MULAI', 'C', 25], ['SELESAI', 'C', 25], ['N_TITIK', 'N', 8, 0], ['AKURASI_R', 'N', 7, 1], ['PETUGAS', 'C', 40]]
+const fieldName = s => String(s).toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 10)
+function coordCols (p) {
+  const u = Geo.utm(p.lat, p.lon)
+  return { LATITUDE: p.lat, LONGITUDE: p.lon, X_UTM: u.e, Y_UTM: u.n, ZONA_UTM: u.zone + (u.south ? 'S' : 'N'), KOORD_DMS: (Geo.dms(p.lat, true) + ' ' + Geo.dms(p.lon, false)).replace(/′/g, "'").replace(/″/g, '"'), AKURASI_M: p.acc, ELEVASI_M: p.alt }
 }
-function photosShp (base, photos, session) { return pointShp(base, photos, POINT_FIELDS, photoRows(photos, session)) }
-function trackShp (base, track, session) {
-  const parts = segments(track).filter(s => s.length > 1)
-  if (!parts.length) return {}
-  return lineShp(base, [parts], [['NAMA', 40], ['BLOK', 20], ['JARAK_M', 12, 1], ['DURASI', 10], ['MULAI', 30], ['SELESAI', 30], ['N_TITIK', 8, 0]],
-    [[session.project, session.block, session.distance, Geo.fmtDur(session.activeMs), new Date(track[0].t).toLocaleString('id-ID'), new Date(track[track.length - 1].t).toLocaleString('id-ID'), track.length]])
+function photoRow (p, ctx) {
+  const r = { ID_FOTO: p.code, JENIS: p.cat, KODE: p.kode, PROYEK: ctx.project, BLOK: ctx.block, ...coordCols(p), AZIMUT: p.heading != null ? Math.round(p.heading) : null, TANGGAL: dateOnly(p.epoch), JAM: timeOnly(p.epoch), WAKTU_ISO: isoLocal(p.epoch), PETUGAS: ctx.staff, CATATAN: p.note || '', FOTO: 'foto/' + p.code + '.jpg' }
+  for (const f of ctx.fields || []) r[fieldName(f.name)] = (p.extra || {})[f.name] ?? ''
+  return r
 }
-function photosCSV (photos, session) {
-  const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"'
-  return 'ID,Jenis,Proyek,Blok,Waktu,Latitude,Longitude,Akurasi_m,Elevasi_m,Foto\r\n' +
-    photos.map(p => [p.code, p.cat, session.project, session.block, new Date(p.epoch).toLocaleString('id-ID'), p.lat.toFixed(7), p.lon.toFixed(7), Math.round(p.acc), p.alt != null ? Math.round(p.alt) : '', p.code + '.jpg'].map(q).join(',')).join('\r\n') + '\r\n'
+function markRow (m, ctx) { return { NAMA: m.name, KATEGORI: m.cat || '', PROYEK: ctx.project, BLOK: ctx.block, ...coordCols(m), N_RATA: m.nAvg || 1, TANGGAL: dateOnly(m.epoch), JAM: timeOnly(m.epoch), WAKTU_ISO: isoLocal(m.epoch), PETUGAS: ctx.staff, CATATAN: m.note || '' } }
+function trackRow (t) {
+  const accs = t.points.map(p => p.acc).filter(a => a != null)
+  return { NAMA: t.name, PROYEK: t.ctx.project, BLOK: t.ctx.block, PANJANG_M: t.distance, DURASI: Geo.fmtDur(t.activeMs || 0), MULAI: t.points[0] ? isoLocal(t.points[0].t) : '', SELESAI: t.points.length ? isoLocal(t.points[t.points.length - 1].t) : '', N_TITIK: t.points.length, AKURASI_R: accs.length ? accs.reduce((a, b) => a + b, 0) / accs.length : null, PETUGAS: t.ctx.staff }
 }
+function photoFields (ctx) { return [...PHOTO_FIELDS.slice(0, -1), ...(ctx.fields || []).map(f => [fieldName(f.name), f.type === 'number' ? 'N' : 'C', f.type === 'number' ? 14 : 80, f.type === 'number' ? 3 : 0]), PHOTO_FIELDS.at(-1)] }
+function shapefiles ({ tracks, photos, marks, ctx }) {
+  const out = {}
+  if (photos.length) Object.assign(out, pointShp('Titik_Foto', photos, photoFields(ctx), photos.map(p => photoRow(p, ctx))))
+  if (marks.length) Object.assign(out, pointShp('Titik_Lapangan', marks, MARK_FIELDS, marks.map(m => markRow(m, ctx))))
+  const lines = tracks.map(t => ({ t, parts: segments(t.points).filter(s => s.length > 1) })).filter(x => x.parts.length)
+  if (lines.length) Object.assign(out, lineShp('Jalur_Tracking', lines.map(x => x.parts), TRACK_FIELDS, lines.map(x => trackRow(x.t))))
+  return out
+}
+function csv (rows) {
+  if (!rows.length) return ''
+  const keys = Object.keys(rows[0]), q = v => v == null ? '' : /[",\n;]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v)
+  return '\ufeff' + keys.join(',') + '\r\n' + rows.map(r => keys.map(k => q(typeof r[k] === 'number' ? +r[k].toFixed(7) : r[k])).join(',')).join('\r\n') + '\r\n'
+}
+const safeName = s => String(s || 'ImpactGeo').normalize('NFKD').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'ImpactGeo'
 
-const safeName = s => String(s || 'ImpactGeo').normalize('NFKD').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'ImpactGeo'
-
-window.Exporter = { saveFile, buildGPX, buildGeoJSON, photosShp, trackShp, photosCSV, segments, safeName, Native }
+window.Exporter = { Native, saveFile, zipStream, buildGPX, buildGeoJSON, buildKML, shapefiles, photoRow, markRow, trackRow, csv, safeName, segments, isoLocal }
 })()

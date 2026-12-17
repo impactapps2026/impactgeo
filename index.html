@@ -3,155 +3,100 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>ImpactGeo Studio</title>
-<meta name="theme-color" content="#171638">
+<title>ImpactGeo</title>
+<meta name="theme-color" content="#231660">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
 <div id="app">
 
-  <!-- Layar pembuka -->
-  <section class="page" id="start">
-    <label class="overline">MAPPING & GEOSPATIAL · 2.0</label>
-    <div class="start-mid">
-      <img class="start-logo" src="img/logo.png" alt="Logo ImpactGeo">
-      <h1>Impact<span>Geo</span></h1>
-      <p>Mapping & Geospatial Intelligence</p>
-      <label class="overline">MAP. ANALYZE. DISCOVER.</label>
-    </div>
-    <div>
-      <button class="full light" data-go="dash">Mulai　→</button>
-      <small>CV. Impact Bumi Khatulistiwa</small>
-    </div>
-  </section>
-
-  <!-- Beranda -->
-  <section class="page" id="dash" hidden>
-    <div class="hero">
-      <div class="row"><div class="brand"><img src="img/logo.png" alt=""><b>Impact<span>Geo</span></b></div><button class="chip-btn" data-act="help">Panduan</button></div>
-      <h2 id="dashProject">Survei lapangan</h2>
-      <button class="link" data-act="editProject"><span id="dashBlock">Atur nama proyek & blok</span> ✎</button>
-    </div>
-    <div class="body">
-      <div class="quick">
-        <button data-go="mapview"><svg viewBox="0 0 24 24"><circle cx="5" cy="18" r="3"/><circle cx="19" cy="6" r="3"/><path d="M8 18h10a3 3 0 0 0 0-6H6a3 3 0 0 1 0-6h10"/></svg><strong>Peta & Tracking</strong><small id="trackLabel">Rekam jalur →</small></button>
-        <button data-go="camera"><svg viewBox="0 0 24 24"><path d="M2 7h5l2-3h6l2 3h5v14H2z"/><circle cx="12" cy="13" r="4"/></svg><strong>Foto Geotag</strong><small>Kamera + GPS →</small></button>
-      </div>
-      <div class="card">
-        <div class="row"><strong>Sesi lapangan</strong><span class="tag" id="dashState">Siap</span></div>
-        <div class="gpsline" id="dashGps">GPS: menunggu sinyal…</div>
-        <div id="metrics" class="totals"></div>
-        <button class="primary full" data-go="recap">Lihat hasil & ekspor →</button>
-      </div>
-      <button class="navrow" data-go="library"><span>Peta saya<small>Impor PDF peta · Koleksi · Favorit</small></span><b>›</b></button>
-      <button class="navrow" data-act="album"><span>Album tanaman<small>Koreksi jenis · Unduh ZIP per jenis</small></span><b>›</b></button>
-      <div class="notice">Semua data tersimpan otomatis di perangkat ini, tetap aman walau aplikasi ditutup. Ekspor hasil secara berkala sebagai cadangan.</div>
-    </div>
-  </section>
-
-  <!-- Peta & tracking -->
-  <section class="page mapview" id="mapview" hidden>
+  <!-- TAB PETA -->
+  <section class="tab" id="tab-map">
     <div id="map"></div>
-    <header class="maphead">
-      <div class="grow"><strong id="mapTitle">Survei lapangan</strong><small id="gpsChip">GPS: menunggu…</small></div>
-      <button data-act="layers" aria-label="Layer peta"><svg viewBox="0 0 24 24"><path d="m12 3 10 6-10 6L2 9zM2 13l10 6 10-6"/></svg> Layer</button>
+    <div id="cross" hidden></div>
+    <header class="mapbar">
+      <img src="img/logo.png" alt="" class="mini-logo">
+      <div class="grow" data-act="gpsInfo"><b id="mapTitle">ImpactGeo</b><small id="gpsChip">GPS: mencari…</small></div>
+      <button class="chip" data-act="layers" aria-label="Layer"><svg viewBox="0 0 24 24"><path d="m12 3 10 6-10 6L2 9zM2 13l10 6 10-6"/></svg>Layer</button>
     </header>
-    <button id="north" data-act="compass" aria-label="Kompas"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="33" stroke="#938bbd" fill="none" stroke-dasharray="1 3.32"/><g id="dial"><g fill="white" font-size="14" font-weight="bold" text-anchor="middle" font-family="system-ui"><text x="50" y="13" fill="#ff9480">U</text><text x="94" y="55">T</text><text x="50" y="98">S</text><text x="6" y="55">B</text></g></g><g id="needle"><path d="M50 21L60 52 50 48 40 52Z" fill="#ff795e"/><path d="M50 79L60 52 50 48 40 52Z" fill="#bfa6ff"/><circle cx="50" cy="50" r="4" fill="white"/></g></svg><b id="az">—</b></button>
+    <div id="pdfbar" hidden><span id="pdfName"></span><button data-act="pdfMenu">Atur</button><button data-act="pdfClose" aria-label="Tutup peta PDF">✕</button></div>
+    <button id="north" data-act="gpsInfo" aria-label="Kompas"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" fill="#fff"/><g fill="#555" font-size="15" font-weight="700" text-anchor="middle" font-family="sans-serif"><text x="50" y="19" fill="#d33">U</text><text x="88" y="55">T</text><text x="50" y="93">S</text><text x="12" y="55">B</text></g><g id="needle"><path d="M50 24L58 52H42Z" fill="#d33"/><path d="M50 76L58 48H42Z" fill="#999"/></g></svg></button>
     <div class="tools">
       <button data-act="zoomIn" aria-label="Perbesar">+</button>
       <button data-act="zoomOut" aria-label="Perkecil">−</button>
       <button data-act="follow" id="followBtn" aria-label="Ke posisi saya"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg></button>
-      <button data-act="measure" id="measureBtn" aria-label="Ukur jarak dan luas"><svg viewBox="0 0 24 24"><path d="m3 16 13-13 5 5L8 21zM7 12l3 3m1-7 3 3m1-7 3 3"/></svg></button>
+      <button data-act="measure" id="measureBtn" aria-label="Ukur"><svg viewBox="0 0 24 24"><path d="m3 16 13-13 5 5L8 21zM7 12l3 3m1-7 3 3m1-7 3 3"/></svg></button>
     </div>
-    <div id="toolmsg" hidden><div class="row"><b id="reading">0 m</b><button data-act="measureUndo">Urung</button><button data-act="measure">✕</button></div><small>Ketuk peta untuk menambah titik. 3 titik atau lebih = luas.</small></div>
-    <div id="mapfoot"><div id="scale"><i></i><span>100 m</span></div><small id="attr"></small></div>
+    <div id="mapmsg" hidden></div>
+    <div class="fabs" id="fabs">
+      <button id="recBtn" data-act="rec"><i class="dot"></i><span>Rekam</span></button>
+      <button data-act="addMark"><svg viewBox="0 0 24 24"><path d="M12 22s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg><span>Titik</span></button>
+      <button data-act="openCamera"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg><span>Foto</span></button>
+    </div>
+    <div id="mapfoot"><div id="scale"><i></i><span></span></div><small id="attr"></small></div>
     <section id="panel">
-      <div class="row"><span class="tag" id="tag">Siap merekam</span><small id="cnt"></small><button id="collapse" data-act="collapse" aria-label="Kecilkan panel">−</button></div>
-      <div class="stats"><div><small>Jarak</small><b id="dist">0 m</b></div><div><small>Durasi aktif</small><b id="duration">00:00:00</b></div><div><small>Kecepatan</small><b id="speed">0 km/j</b></div></div>
-      <div id="info">Menunggu posisi GPS…</div>
-      <div id="actions" class="btns"></div>
-      <button id="geo" data-go="camera">Foto geotag ↗</button>
+      <div class="handle" data-act="panel"></div>
+      <div class="pline" data-act="panel"><b id="pCoord">—</b><span id="pAcc"></span></div>
+      <div class="pline small" data-act="panel" id="pTrack"></div>
+      <div id="pMore"></div>
     </section>
   </section>
 
-  <!-- Kamera geotag -->
-  <section class="page dark" id="camera" hidden>
-    <header class="camhead"><div class="grow"><strong>Foto Geotag</strong><small id="camSub">Kamera + GPS</small></div><button data-act="studio">Stempel</button><button data-act="album">Album <span id="count">0</span></button></header>
-    <div id="view">
-      <video id="video" playsinline muted autoplay></video>
-      <img id="still" hidden alt="">
-      <div id="camMsg" hidden></div>
-      <div id="liveStamp"></div>
-      <div class="focus"></div>
-    </div>
-    <div class="row summary"><span id="current"></span><button id="setup" data-act="setupCats">Atur jenis</button></div>
-    <div id="jenis"></div>
+  <!-- TAB PETA SAYA -->
+  <section class="tab page" id="tab-maps" hidden>
+    <header class="top"><h1>Peta Saya</h1><button class="primary" data-act="importPDF">＋ Impor PDF</button></header>
+    <input class="search" id="search" placeholder="Cari peta" autocomplete="off">
+    <div class="seg"><button data-filter="all" class="on">Semua</button><button data-filter="geo">Bergeoreferensi</button><button data-filter="star">Favorit</button></div>
+    <div id="docs"></div>
+    <input type="file" id="pdfFiles" multiple accept="application/pdf,.pdf,*/*" hidden>
+  </section>
+
+  <!-- TAB DATA -->
+  <section class="tab page" id="tab-data" hidden>
+    <header class="top"><h1>Data</h1><button data-act="settings" aria-label="Pengaturan">⚙︎ Pengaturan</button></header>
+    <div class="card proj" data-act="projects"><div class="grow"><small>Proyek aktif</small><b id="projName"></b><small id="projBlock"></small></div><span class="chev">Ganti ›</span></div>
+    <div class="stats" id="stats"></div>
+    <div class="row2"><button class="primary" data-act="exportMenu">Ekspor data</button><button data-act="backupMenu">Cadangan</button></div>
+    <h2>Jalur <small id="nTracks"></small></h2><div id="trackList" class="list"></div>
+    <h2>Titik lapangan <small id="nMarks"></small></h2><div id="markList" class="list"></div>
+    <h2>Foto geotag <small id="nPhotos"></small><button class="link" data-act="setupCats">Jenis tanaman</button></h2><div id="photoGrid"></div>
+    <p class="muted center">ImpactGeo Studio 3.0 · CV. Impact Bumi Khatulistiwa</p>
+  </section>
+
+  <!-- KAMERA -->
+  <section id="camera" hidden>
+    <header class="camtop"><button data-act="closeCamera" aria-label="Tutup kamera">✕</button><span id="camGps">GPS —</span><button id="torchBtn" data-act="torch" hidden>Senter</button><button data-act="flip">Balik</button></header>
+    <div id="view"><video id="video" playsinline muted autoplay></video><div id="camMsg" hidden></div><div class="grid3"></div><input type="range" id="zoom" min="1" max="1" step="0.1" value="1" hidden></div>
+    <div class="cats"><div id="current"></div><div id="jenis"></div></div>
     <footer class="camfoot">
       <button data-act="gallery">Galeri</button>
       <button id="shoot" data-act="snap" aria-label="Ambil foto"></button>
-      <button data-act="flip">Balik</button>
+      <button id="lastThumb" data-act="lastPhoto" aria-label="Foto terakhir"></button>
     </footer>
-    <input hidden type="file" id="file" accept="image/*" capture="environment">
+    <input hidden type="file" id="galleryFile" accept="image/jpeg,image/*" multiple>
   </section>
 
-  <!-- Hasil & ekspor -->
-  <section class="page" id="recap" hidden>
-    <div class="hero"><button class="chip-btn" data-go="dash">‹ Beranda</button><h2>Hasil survei</h2><small id="recapSub"></small></div>
-    <div class="body">
-      <div class="card"><strong>Ringkasan sesi</strong><div id="summary" class="totals"></div><div id="species"></div></div>
-      <div class="card exports">
-        <strong>Ekspor data</strong>
-        <button class="primary full" id="exSHP" data-act="exSHP">Shapefile (.zip) · titik foto + jalur</button>
-        <button class="full" id="exGPX" data-act="exGPX">Jalur GPX</button>
-        <button class="full" id="exJSON" data-act="exJSON">GeoJSON</button>
-        <button class="full" id="exCSV" data-act="exCSV">Tabel CSV titik foto</button>
-        <button class="full" id="exPDF" data-act="exPDF">Laporan PDF foto berstempel</button>
-        <button class="full" data-act="album">Album & ZIP foto per jenis</button>
-        <small id="tip"></small>
-      </div>
-      <button class="navrow danger" data-act="resetAsk"><span>Mulai sesi baru<small>Hapus jalur & foto setelah diekspor</small></span><b>›</b></button>
-      <div class="notice">Koordinat WGS 84 (EPSG:4326) dari GPS perangkat. Di aplikasi Android, file disimpan di folder Documents/ImpactGeo lalu dapat dibagikan ke WhatsApp, Drive, atau email.</div>
-    </div>
-  </section>
-
-  <!-- Peta saya (PDF) -->
-  <section class="page" id="library" hidden>
-    <div class="hero"><div class="row"><button class="chip-btn" data-go="dash">‹ Beranda</button><button class="chip-btn" data-act="importPDF">＋ Impor PDF</button></div><h2>Peta saya</h2><small>Peta PDF tersimpan di perangkat</small></div>
-    <div class="body">
-      <div class="tabs"><button data-tab="0">Semua</button><button data-tab="1">Favorit</button></div>
-      <input class="search" id="search" placeholder="Cari nama peta" autocomplete="off">
-      <div id="docs"></div>
-      <input type="file" id="files" multiple accept="application/pdf,.pdf" hidden>
-    </div>
-  </section>
-  <section class="page" id="pdfview" hidden>
-    <div class="row bar"><button data-act="exitPDF">‹</button><strong id="filename"></strong><button id="starBtn" data-act="starPDF">☆</button></div>
-    <div class="reader" id="reader"><canvas id="sheetCanvas"></canvas></div>
-    <div class="foot"><div class="row"><button data-act="pdfPrev">‹</button><span id="pages"></span><button data-act="pdfNext">›</button><button data-act="pdfOut">−</button><button data-act="pdfIn">＋</button><button data-act="delPDF">Hapus</button></div></div>
-  </section>
-
-  <nav id="dock">
-    <button data-go="dash"><svg viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v10H3z"/><path d="M9 20v-7h6v7"/></svg>Beranda</button>
-    <button data-go="mapview"><svg viewBox="0 0 24 24"><path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16"/></svg>Peta</button>
-    <button data-go="camera"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="2"/><circle cx="12" cy="13" r="4"/><path d="m7 6 2-3h6l2 3"/></svg>Geotag</button>
-    <button data-go="recap"><svg viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></svg>Hasil</button>
-    <button data-go="library"><svg viewBox="0 0 24 24"><path d="M12 5Q7 2 3 4v15q5-2 9 1 4-3 9-1V4q-4-2-9 1zM12 5v15"/></svg>Peta PDF</button>
+  <nav id="tabs">
+    <button data-tab="map" class="on"><svg viewBox="0 0 24 24"><path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14"/></svg>Peta</button>
+    <button data-tab="maps"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Peta Saya</button>
+    <button data-tab="data"><svg viewBox="0 0 24 24"><path d="M4 6c0-2 16-2 16 0v12c0 2-16 2-16 0zM4 6c0 2 16 2 16 0M4 12c0 2 16 2 16 0"/></svg>Data</button>
   </nav>
 </div>
-
 <dialog id="sheet"></dialog>
 <div id="toast" hidden></div>
+<input type="file" id="restoreFile" accept=".zip,.igeo,application/zip,*/*" hidden>
 
 <script src="lib/proj4.js"></script>
 <script src="lib/fflate.js"></script>
 <script src="js/store.js"></script>
 <script src="js/geo.js"></script>
+<script src="js/exif.js"></script>
 <script src="js/map.js"></script>
 <script src="js/export.js"></script>
 <script src="js/stamp.js"></script>
+<script src="js/pdfmap.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

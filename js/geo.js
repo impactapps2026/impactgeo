@@ -38,7 +38,23 @@ const Geo = {
     return { zone, south, e, n, text: 'UTM ' + zone + (south ? 'S' : 'N') + '   E ' + e.toFixed(1) + '   N ' + n.toFixed(1) + ' m' }
   },
   dir8 (deg) { return ['U', 'TL', 'T', 'TG', 'S', 'BD', 'B', 'BL'][Math.round(deg / 45) % 8] },
-  dirName (deg) { return ['Utara', 'Timur Laut', 'Timur', 'Tenggara', 'Selatan', 'Barat Daya', 'Barat', 'Barat Laut'][Math.round(deg / 45) % 8] }
+  dirName (deg) { return ['Utara', 'Timur Laut', 'Timur', 'Tenggara', 'Selatan', 'Barat Daya', 'Barat', 'Barat Laut'][Math.round(deg / 45) % 8] },
+  // Teks koordinat: "-1.388, 120.751" · "1°23'17\" LS 120°45'5\" BT" · "51S 249797 9846456"
+  parse (s) {
+    s = String(s || '').trim().toUpperCase()
+    if (!s.includes('.') && /^-?\d+,\d+[\s;]+-?\d+,\d+$/.test(s)) s = s.replace(/,/g, '.').replace(/[\s;]+/, ' ')
+    const utm = s.match(/^(\d{1,2})\s*([NS])\s+([\d.]+)\s+([\d.]+)$/)
+    if (utm) { const [lon, lat] = proj4('+proj=utm +zone=' + utm[1] + (utm[2] === 'S' ? ' +south' : '') + ' +datum=WGS84 +units=m', 'EPSG:4326', [+utm[3], +utm[4]]); return { lat, lon } }
+    const dms = [...s.matchAll(/(-?\d+(?:\.\d+)?)\s*°\s*(?:(\d+(?:\.\d+)?)\s*['′]\s*)?(?:(\d+(?:\.\d+)?)\s*(?:["″]|'')\s*)?\s*(LU|LS|BT|BB|N|S|E|W|U)?/g)]
+    if (dms.length >= 2) {
+      const val = m => { let v = Math.abs(+m[1]) + (+m[2] || 0) / 60 + (+m[3] || 0) / 3600; if (+m[1] < 0 || /^(LS|S|BB|W)$/.test(m[4] || '')) v = -v; return v }
+      const a = dms[0], b = dms[1], aLon = /^(BT|BB|E|W)$/.test(a[4] || '')
+      return aLon ? { lat: val(b), lon: val(a) } : { lat: val(a), lon: val(b) }
+    }
+    const n = s.replace(/[;\s]+/g, ' ').split(/[ ,]+/).map(Number).filter(v => !isNaN(v))
+    if (n.length === 2 && Math.abs(n[0]) <= 90 && Math.abs(n[1]) <= 180) return { lat: n[0], lon: n[1] }
+    return null
+  }
 }
 
 window.Geo = Geo
