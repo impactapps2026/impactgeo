@@ -8,18 +8,21 @@ const enc = new TextEncoder()
 // tags: {lat, lon, alt, heading, epoch, desc, artist, make}
 function buildApp1 (t) {
   const ifd0 = [], exif = [], gps = []
-  const ascii = s => { const b = enc.encode(String(s).replace(/[^\x20-\x7E]/g, '?')); const a = new Uint8Array(b.length + 1); a.set(b); return a }
+  const ascii = s => { const b = enc.encode(String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\u00B7\u2022\u2013\u2014]/g, '-').replace(/\u00B0/g, ' deg').replace(/[^\x20-\x7E]/g, '?')); const a = new Uint8Array(b.length + 1); a.set(b); return a }
   const rat = (n, d = 1) => [Math.round(n * d), d]
   const dmsR = v => { v = Math.abs(v); const d = Math.floor(v), m = Math.floor((v - d) * 60), s = ((v - d) * 60 - m) * 60; return [[d, 1], [m, 1], [Math.round(s * 10000), 10000]] }
   const dt = new Date(t.epoch + (t.tz ?? 8) * 3600000), p = n => String(n).padStart(2, '0')
   const dtStr = dt.getUTCFullYear() + ':' + p(dt.getUTCMonth() + 1) + ':' + p(dt.getUTCDate()) + ' ' + p(dt.getUTCHours()) + ':' + p(dt.getUTCMinutes()) + ':' + p(dt.getUTCSeconds())
   const off = (t.tz ?? 8) >= 0 ? '+' + p(t.tz ?? 8) + ':00' : '-' + p(-(t.tz)) + ':00'
   if (t.desc) ifd0.push([0x010E, 2, ascii(t.desc)])
-  ifd0.push([0x010F, 2, ascii(t.make || 'ImpactGeo')])
-  ifd0.push([0x0131, 2, ascii('ImpactGeo Studio 3.0')])
+  ifd0.push([0x010F, 2, ascii(t.make || 'ImpactGeo')], [0x0110, 2, ascii('ImpactGeo Studio')])
+  // Tag wajib standar EXIF 2.3 agar pembaca ketat (ArcGIS, Windows) menerima berkas
+  ifd0.push([0x0112, 3, [1]], [0x011A, 5, [[72, 1]]], [0x011B, 5, [[72, 1]]], [0x0128, 3, [2]], [0x0213, 3, [1]])
+  ifd0.push([0x0131, 2, ascii('ImpactGeo Studio 3.1')])
   ifd0.push([0x0132, 2, ascii(dtStr)])
   if (t.artist) ifd0.push([0x013B, 2, ascii(t.artist)])
-  exif.push([0x9003, 2, ascii(dtStr)], [0x9004, 2, ascii(dtStr)], [0x9011, 2, ascii(off)])
+  exif.push([0x9000, 7, enc.encode('0230')], [0x9003, 2, ascii(dtStr)], [0x9004, 2, ascii(dtStr)], [0x9010, 2, ascii(off)], [0x9011, 2, ascii(off)], [0x9101, 7, new Uint8Array([1, 2, 3, 0])], [0xA000, 7, enc.encode('0100')], [0xA001, 3, [1]])
+  if (t.w && t.h) exif.push([0xA002, 4, [t.w]], [0xA003, 4, [t.h]])
   if (t.lat != null && t.lon != null) {
     const g = new Date(t.epoch)
     gps.push([0x0000, 1, new Uint8Array([2, 3, 0, 0])])
@@ -36,7 +39,7 @@ function buildApp1 (t) {
   const ifds = [{ entries: ifd0 }, { entries: exif }, gps.length ? { entries: gps } : null].filter(Boolean)
   ifd0.push([0x8769, 4, [0]]); if (gps.length) ifd0.push([0x8825, 4, [0]])
   for (const f of ifds) f.entries.sort((a, b) => a[0] - b[0])
-  const size = (type, val) => type === 1 || type === 2 ? val.length : type === 3 ? val.length * 2 : type === 4 ? val.length * 4 : val.length * 8
+  const size = (type, val) => type === 1 || type === 2 || type === 7 ? val.length : type === 3 ? val.length * 2 : type === 4 ? val.length * 4 : val.length * 8
   let pos = 8
   for (const f of ifds) {
     f.off = pos; pos += 2 + f.entries.length * 12 + 4
@@ -47,7 +50,7 @@ function buildApp1 (t) {
   ifd0.find(e => e[0] === 0x8769)[2] = [ifds[1].off]
   if (gps.length) ifd0.find(e => e[0] === 0x8825)[2] = [ifds[2].off]
   const writeVal = (o, type, val) => {
-    if (type === 1 || type === 2) u8.set(val, o)
+    if (type === 1 || type === 2 || type === 7) u8.set(val, o)
     else if (type === 3) val.forEach((x, i) => v.setUint16(o + 2 * i, x, true))
     else if (type === 4) val.forEach((x, i) => v.setUint32(o + 4 * i, x, true))
     else if (type === 5) val.forEach(([n, d], i) => { v.setUint32(o + 8 * i, n, true); v.setUint32(o + 8 * i + 4, d, true) })
@@ -69,22 +72,20 @@ function buildApp1 (t) {
   return seg
 }
 
-// Sisipkan EXIF ke JPEG (Uint8Array) — APP1 lama diganti
+// Sisipkan EXIF ke JPEG (Uint8Array). Sesuai standar: APP1 Exif langsung setelah SOI,
+// blok JFIF (APP0) dan EXIF/XMP lama dibuang, ukuran piksel dibaca dari SOF.
 function write (jpeg, tags) {
   if (jpeg[0] !== 0xFF || jpeg[1] !== 0xD8) return jpeg
-  const parts = [jpeg.subarray(0, 2)]
-  let o = 2, inserted = false
-  const app1 = buildApp1(tags)
+  const keep = []
+  let o = 2, w = 0, h = 0
   while (o < jpeg.length - 4 && jpeg[o] === 0xFF) {
     const m = jpeg[o + 1], L = (jpeg[o + 2] << 8) | jpeg[o + 3]
     if (m === 0xDA) break
-    if (m === 0xE0) { parts.push(jpeg.subarray(o, o + 2 + L)); o += 2 + L; continue }
-    if (m === 0xE1) { o += 2 + L; continue } // buang EXIF lama
-    if (!inserted) { parts.push(app1); inserted = true }
-    parts.push(jpeg.subarray(o, o + 2 + L)); o += 2 + L
+    if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) { h = (jpeg[o + 5] << 8) | jpeg[o + 6]; w = (jpeg[o + 7] << 8) | jpeg[o + 8] }
+    if (m !== 0xE0 && m !== 0xE1) keep.push(jpeg.subarray(o, o + 2 + L))
+    o += 2 + L
   }
-  if (!inserted) parts.push(app1)
-  parts.push(jpeg.subarray(o))
+  const parts = [jpeg.subarray(0, 2), buildApp1({ ...tags, w, h }), ...keep, jpeg.subarray(o)]
   const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0)); let k = 0
   for (const p of parts) { out.set(p, k); k += p.length }
   return out
