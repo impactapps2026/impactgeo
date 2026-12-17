@@ -41,13 +41,18 @@ function lines (p, o, ctx) {
 }
 
 // ---------- elemen ----------
+// Panah utara gaya ArcGIS Pro: setengah hitam, setengah putih, huruf U. Diputar sesuai arah kamera.
 function drawCompass (g, x, y, s, hd) {
-  g.save(); g.translate(x + s / 2, y + s / 2)
-  g.fillStyle = 'rgba(16,19,38,.78)'; g.beginPath(); g.arc(0, 0, s / 2, 0, 7); g.fill()
-  g.strokeStyle = 'rgba(255,255,255,.5)'; g.lineWidth = s * 0.012; g.beginPath(); g.arc(0, 0, s * 0.4, 0, 7); g.stroke()
-  g.fillStyle = '#fff'; g.font = 'bold ' + (s * 0.13) + 'px Roboto, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'
-  ;[['U', 0, -1], ['T', 1, 0], ['S', 0, 1], ['B', -1, 0]].forEach(([t, a, b]) => { g.fillStyle = t === 'U' ? '#ff8a73' : '#fff'; g.fillText(t, a * s * 0.32, b * s * 0.32) })
-  if (hd != null) { g.rotate(hd * Math.PI / 180); g.fillStyle = '#ffd54f'; g.beginPath(); g.moveTo(0, -s * 0.27); g.lineTo(s * 0.07, 0); g.lineTo(-s * 0.07, 0); g.closePath(); g.fill(); g.fillStyle = '#ffffff88'; g.beginPath(); g.moveTo(0, s * 0.2); g.lineTo(s * 0.06, 0); g.lineTo(-s * 0.06, 0); g.closePath(); g.fill() }
+  const rot = hd != null ? -hd * Math.PI / 180 : 0
+  g.save(); g.translate(x + s / 2, y + s / 2); g.rotate(rot)
+  const h = s * 0.3, w = s * 0.12, notch = s * 0.17
+  g.lineJoin = 'round'; g.lineWidth = s * 0.05; g.strokeStyle = 'rgba(255,255,255,.95)'
+  g.beginPath(); g.moveTo(0, -h); g.lineTo(w, h); g.lineTo(0, notch); g.lineTo(-w, h); g.closePath(); g.stroke() // halo putih agar terbaca
+  g.fillStyle = '#1d1d1d'; g.beginPath(); g.moveTo(0, -h); g.lineTo(w, h); g.lineTo(0, notch); g.closePath(); g.fill()
+  g.fillStyle = '#ffffff'; g.beginPath(); g.moveTo(0, -h); g.lineTo(-w, h); g.lineTo(0, notch); g.closePath(); g.fill()
+  g.lineWidth = s * 0.018; g.strokeStyle = '#1d1d1d'; g.beginPath(); g.moveTo(0, -h); g.lineTo(w, h); g.lineTo(0, notch); g.lineTo(-w, h); g.closePath(); g.stroke()
+  g.font = 'bold ' + (s * 0.16) + 'px Roboto, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'alphabetic'
+  g.lineWidth = s * 0.05; g.strokeStyle = 'rgba(255,255,255,.95)'; g.strokeText('U', 0, -h - s * 0.03); g.fillStyle = '#1d1d1d'; g.fillText('U', 0, -h - s * 0.03)
   g.restore()
 }
 function drawInset (g, x, y, s, p, zoom) {
@@ -126,7 +131,7 @@ function settings (onSave, sample) {
     grp('Format koordinat & waktu', sel('fmt', 'Koordinat', { dd: 'Desimal (DD) · -1.388080', dms: 'Derajat-menit-detik (DMS)', ddm: 'Derajat-menit desimal (DDM)', utm: 'UTM', dd_utm: 'Desimal + UTM', dms_utm: 'DMS + UTM' }) + sel('dateFmt', 'Tanggal', { long: '17 Desember 2026', short: '17/12/2026', iso: '2026-12-17' }) + sel('zone', 'Zona waktu', { 7: 'WIB', 8: 'WITA', 9: 'WIT', 0: 'UTC' })) +
     grp('Huruf', sel('font', 'Jenis huruf', { sans: 'Sans (Roboto)', cond: 'Sans rapat', serif: 'Serif', mono: 'Monospace' }) + rng('size', 'Ukuran huruf', 2, 6.5, 0.1) + sw('bold', 'Semua tebal') + '<label class="row line">Warna huruf<input type=color data-k="color"></label>' + sw('outline', 'Garis tepi huruf')) +
     grp('Latar belakang & posisi', sel('bg', 'Latar', { none: 'Tanpa latar', shadow: 'Bayangan lembut', box: 'Kotak' }) + '<label class="row line">Warna kotak<input type=color data-k="bgColor"></label>' + rng('bgAlpha', 'Kepekatan kotak', 10, 100, 5) + sel('pos', 'Posisi teks', { bl: 'Kiri bawah', bc: 'Tengah bawah', br: 'Kanan bawah', tl: 'Kiri atas', tr: 'Kanan atas' })) +
-    grp('Kompas, peta inset & logo', sw('compass', 'Kompas arah kamera') + sw('inset', 'Peta inset (jalur & posisi)') + rng('insetZoom', 'Perbesaran peta inset', 1, 8, 0.5) + sw('logo', 'Logo instansi') + '<label>Unggah logo (PNG/JPG)<input type=file id=gtLogo accept="image/png,image/jpeg"></label>' + sel('elPos', 'Posisi elemen', { tr: 'Kanan atas', tl: 'Kiri atas', br: 'Kanan bawah', bl: 'Kiri bawah' }) + rng('elSize', 'Ukuran elemen', 12, 32, 1)) +
+    grp('Kompas, peta inset & logo', sw('compass', 'Panah utara') + sw('inset', 'Peta inset (jalur & posisi)') + rng('insetZoom', 'Perbesaran peta inset', 1, 8, 0.5) + sw('logo', 'Logo instansi') + '<label>Unggah logo (PNG/JPG)<input type=file id=gtLogo accept="image/png,image/jpeg"></label>' + sel('elPos', 'Posisi elemen', { tr: 'Kanan atas', tl: 'Kiri atas', br: 'Kanan bawah', bl: 'Kiri bawah' }) + rng('elSize', 'Ukuran elemen', 12, 32, 1)) +
     '<button class="wide primary" id=gtSave>Simpan pengaturan</button><button class=wide id=gtReset>Kembalikan bawaan (teks saja)</button><p class=muted>Info geotag dipasang pada foto saat diekspor. Foto asli tetap tersimpan, dan koordinat selalu tertulis di data EXIF.</p>')
   const ctrls = [...$('sheet').querySelectorAll('[data-k]')]
   const paintPrev = () => {

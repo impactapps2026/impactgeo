@@ -161,7 +161,7 @@ function onOrient (e) {
   let h = e.webkitCompassHeading != null ? e.webkitCompassHeading : (e.absolute && e.alpha != null ? 360 - e.alpha : null)
   if (h == null) return
   S.compass = (h + ((screen.orientation && screen.orientation.angle) || 0) + 360) % 360
-  headUpTick(); $('az').textContent = String(Math.round(S.compass) % 360).padStart(3, '0') + '° ' + Geo.dir8(S.compass)
+  headUpTick()
   map && page === 'mapview' && map.render()
 }
 if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrient); else window.addEventListener('deviceorientation', onOrient)
@@ -406,7 +406,6 @@ function renderPanel () {
   let info = S.gpsErr || (f ? fmtCoord(f.lat, f.lon) + ' · ±' + Math.round(f.acc) + ' m' + (f.alt != null ? ' · ▲ ' + Math.round(f.alt) + ' m' : '') + ' · WGS 84' : 'Menunggu posisi GPS… Pastikan Lokasi HP aktif dan berada di area terbuka.')
   if (S.nav && f) info = '➤ ' + S.nav.name + ': ' + Geo.fmtDist(Geo.dist(f, S.nav)) + ' arah ' + Math.round(Geo.bearing(f, S.nav)) + '° · ketuk untuk berhenti'
   $('info').textContent = info
-  if (S.compass == null) { const h = heading(); $('az').textContent = h == null ? 'Arah —' : String(Math.round(h) % 360).padStart(3, '0') + '° ' + Geo.dir8(h) }
   if (page === 'camera') updateLiveStamp()
   if ($('gpsBody')) fillGps()
 }
