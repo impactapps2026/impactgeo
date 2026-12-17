@@ -1,17 +1,31 @@
 # ImpactGeo Studio
 
-Aplikasi survei lapangan dan pemetaan dari CV. Impact Bumi Khatulistiwa: tracking jalur (GPX), foto geotag, impor PDF peta, serta ekspor SHP, PDF, dan GeoJSON.
+Aplikasi survei lapangan dan pemetaan dari CV. Impact Bumi Khatulistiwa.
 
-## Cara memakai
+## Fitur
+- **GPS asli**: posisi, akurasi, elevasi, arah, kompas HP
+- **Tracking jalur**: jarak & durasi nyata, jeda/lanjut, layar tetap menyala saat merekam
+- **Peta dasar**: OpenStreetMap, Satelit (Esri), Satelit + Label; geser, cubit-zoom, ukur jarak & luas
+- **Foto geotag**: kamera langsung, per jenis tanaman, stempel koordinat yang bisa diatur
+- **Ekspor**: Shapefile (titik foto + jalur), GPX, GeoJSON, CSV, laporan PDF, ZIP foto per jenis
+- **Peta PDF**: impor & baca peta PDF di perangkat
+- **Data aman**: semua tersimpan di perangkat (IndexedDB), tidak hilang saat aplikasi ditutup
 
-**Lewat browser HP (paling cepat)**
-Buka tautan GitHub Pages repositori ini di Chrome Android, lalu menu ⋮ → **Tambahkan ke layar utama / Instal aplikasi**. Setelah dibuka sekali, aplikasi tetap jalan tanpa sinyal.
+## Memasang
+**APK Android**: tab **Actions** → **Build APK Android** → run terbaru → unduh **ImpactGeo-apk** (Artifacts). Ekstrak, pasang `ImpactGeo-v2.0.x.apk`.
+Pembaruan berikutnya bisa dipasang langsung di atas versi lama tanpa kehilangan data.
 
-**Sebagai APK Android**
-Buka tab **Actions** → **Build APK Android** → run terbaru → unduh **ImpactGeo-apk** di bagian Artifacts. Ekstrak zip-nya, pindahkan `app-debug.apk` ke HP, lalu pasang (izinkan "instal dari sumber tidak dikenal").
+**Browser**: https://impactapps2026.github.io/impactgeo/ (aktifkan GitHub Pages: Settings → Pages → Source: GitHub Actions).
 
 ## Struktur
-- `index.html`: seluruh aplikasi
-- `manifest.webmanifest`, `sw.js`, `icons/`: agar bisa diinstal dan dipakai offline
-- `capacitor.config.json`, `package.json`: pembungkus APK Android (Capacitor)
-- `.github/workflows/`: publikasi otomatis ke Pages dan build APK setiap ada perubahan
+| Folder/file | Isi |
+|---|---|
+| `index.html`, `css/app.css` | Tampilan |
+| `js/app.js` | Logika utama: navigasi, GPS, tracking, kamera, ekspor |
+| `js/map.js` | Mesin peta tile (OSM / satelit) |
+| `js/geo.js` | Perhitungan jarak, luas, UTM |
+| `js/export.js` | Simpan file, GPX, GeoJSON, Shapefile, CSV |
+| `js/stamp.js` | Stempel foto & Studio Stempel |
+| `js/store.js` | Penyimpanan IndexedDB |
+| `lib/` | proj4, fflate, pdf-lib, pdf.js |
+| `android-signing/` | Kunci tanda tangan APK (agar update tidak perlu hapus aplikasi) |

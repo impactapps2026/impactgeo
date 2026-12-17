@@ -2,5 +2,5 @@
   "appId": "id.impactbumi.impactgeo",
   "appName": "ImpactGeo",
   "webDir": "www",
-  "android": { "allowMixedContent": false }
+  "android": { "allowMixedContent": false, "backgroundColor": "#171638" }
 }

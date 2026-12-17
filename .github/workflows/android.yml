@@ -14,10 +14,16 @@ jobs:
       - run: npm install
       - run: npm run prepare-web
       - run: npx cap add android
-      - name: Izin lokasi & kamera
+      - name: Kunci tanda tangan tetap (agar update bisa dipasang tanpa hapus data)
+        run: mkdir -p ~/.android && cp android-signing/debug.keystore ~/.android/debug.keystore
+      - name: Izin lokasi, kamera, penyimpanan & nomor versi
         run: |
           M=android/app/src/main/AndroidManifest.xml
-          sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-feature android:name="android.hardware.location.gps" android:required="false"/>\n    <application#' $M
+          sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\n    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n    <uses-feature android:name="android.hardware.location.gps" android:required="false"/>\n    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n    <application android:requestLegacyExternalStorage="true"#' $M
+          sed -i 's#<activity#<activity android:screenOrientation="portrait"#' $M
+          G=android/app/build.gradle
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"2.0.${{ github.run_number }}\"/" $G
+          grep -n "permission\|versionCode\|versionName" $M $G
       - name: Ikon aplikasi
         run: |
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
@@ -27,7 +33,8 @@ jobs:
           done
       - run: npx cap sync android
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - run: mv android/app/build/outputs/apk/debug/app-debug.apk ImpactGeo-v2.0.${{ github.run_number }}.apk
       - uses: actions/upload-artifact@v4
         with:
           name: ImpactGeo-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ImpactGeo-v2.0.${{ github.run_number }}.apk

@@ -1,13 +1,16 @@
 {
   "name": "impactgeo",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "scripts": {
-    "prepare-web": "rm -rf www && mkdir www && cp -r index.html manifest.webmanifest sw.js icons www/"
+    "prepare-web": "rm -rf www && mkdir www && cp -r index.html manifest.webmanifest sw.js icons css js lib img www/"
   },
   "dependencies": {
     "@capacitor/android": "^6.1.2",
+    "@capacitor/app": "^6.0.1",
     "@capacitor/cli": "^6.1.2",
-    "@capacitor/core": "^6.1.2"
+    "@capacitor/core": "^6.1.2",
+    "@capacitor/filesystem": "^6.0.1",
+    "@capacitor/share": "^6.0.2"
   }
 }
