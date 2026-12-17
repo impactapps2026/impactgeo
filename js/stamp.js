@@ -41,18 +41,41 @@ function lines (p, o, ctx) {
 }
 
 // ---------- elemen ----------
-// Panah utara gaya ArcGIS Pro: setengah hitam, setengah putih, huruf U. Diputar sesuai arah kamera.
+// Mawar angin 8 arah (U, T, S, B) tanpa latar. Satu sumber bentuk untuk peta (SVG) dan foto (kanvas). Kotak 120×120, pusat (60,60).
+function roseShapes () {
+  const out = [], f = n => n.toFixed(2)
+  const kite = (deg, L, w, c) => {
+    const a = deg * Math.PI / 180, R = (x, y) => [60 + x * Math.cos(a) - y * Math.sin(a), 60 + x * Math.sin(a) + y * Math.cos(a)]
+    const tip = R(0, -L), r = R(w, -c), l = R(-w, -c), o = R(0, 0)
+    out.push(['M' + f(tip[0]) + ' ' + f(tip[1]) + 'L' + f(l[0]) + ' ' + f(l[1]) + 'L' + f(o[0]) + ' ' + f(o[1]) + 'Z', '#fff'])
+    out.push(['M' + f(tip[0]) + ' ' + f(tip[1]) + 'L' + f(r[0]) + ' ' + f(r[1]) + 'L' + f(o[0]) + ' ' + f(o[1]) + 'Z', '#141414'])
+  }
+  for (const d of [45, 135, 225, 315]) kite(d, 27, 6, 6)
+  for (const d of [0, 90, 180, 270]) kite(d, 40, 8, 8)
+  return out
+}
+const ROSE = roseShapes()
+function roseSVG () {
+  const ring = '<circle cx="60" cy="60" r="25" fill="none" stroke="#141414" stroke-width="3.2"/><circle cx="60" cy="60" r="20.5" fill="none" stroke="#141414" stroke-width="1.1"/>'
+  const halo = ROSE.map(([d]) => '<path d="' + d + '" fill="#fff" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>').join('')
+  const pts = ROSE.map(([d, c]) => '<path d="' + d + '" fill="' + c + '" stroke="#141414" stroke-width="1" stroke-linejoin="round"/>').join('')
+  const lab = [['U', 60, 13], ['T', 110, 64], ['S', 60, 115], ['B', 10, 64]].map(([t, x, y]) => '<text x="' + x + '" y="' + y + '" text-anchor="middle" font-size="13" font-weight="700" font-family="Roboto,Arial,sans-serif" fill="#141414" stroke="#fff" stroke-width="3" paint-order="stroke">' + t + '</text>').join('')
+  return '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="25" fill="none" stroke="#fff" stroke-width="6.5"/>' + ring + halo + pts + '<circle cx="60" cy="60" r="5" fill="#fff" stroke="#141414" stroke-width="1.6"/><circle cx="60" cy="60" r="2.4" fill="#141414"/>' + lab + '</svg>'
+}
+// Di foto: utara mawar diputar sesuai arah kamera, jadi menunjuk utara sebenarnya
 function drawCompass (g, x, y, s, hd) {
-  const rot = hd != null ? -hd * Math.PI / 180 : 0
-  g.save(); g.translate(x + s / 2, y + s / 2); g.rotate(rot)
-  const h = s * 0.3, w = s * 0.12, notch = s * 0.17
-  g.lineJoin = 'round'; g.lineWidth = s * 0.05; g.strokeStyle = 'rgba(255,255,255,.95)'
-  g.beginPath(); g.moveTo(0, -h); g.lineTo(w, h); g.lineTo(0, notch); g.lineTo(-w, h); g.closePath(); g.stroke() // halo putih agar terbaca
-  g.fillStyle = '#1d1d1d'; g.beginPath(); g.moveTo(0, -h); g.lineTo(w, h); g.lineTo(0, notch); g.closePath(); g.fill()
-  g.fillStyle = '#ffffff'; g.beginPath(); g.moveTo(0, -h); g.lineTo(-w, h); g.lineTo(0, notch); g.closePath(); g.fill()
-  g.lineWidth = s * 0.018; g.strokeStyle = '#1d1d1d'; g.beginPath(); g.moveTo(0, -h); g.lineTo(w, h); g.lineTo(0, notch); g.lineTo(-w, h); g.closePath(); g.stroke()
-  g.font = 'bold ' + (s * 0.16) + 'px Roboto, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'alphabetic'
-  g.lineWidth = s * 0.05; g.strokeStyle = 'rgba(255,255,255,.95)'; g.strokeText('U', 0, -h - s * 0.03); g.fillStyle = '#1d1d1d'; g.fillText('U', 0, -h - s * 0.03)
+  g.save(); g.translate(x, y); g.scale(s / 120, s / 120)
+  g.translate(60, 60); g.rotate(hd != null ? -hd * Math.PI / 180 : 0); g.translate(-60, -60)
+  g.lineJoin = 'round'
+  g.beginPath(); g.arc(60, 60, 25, 0, 7); g.strokeStyle = '#fff'; g.lineWidth = 6.5; g.stroke()
+  g.beginPath(); g.arc(60, 60, 25, 0, 7); g.strokeStyle = '#141414'; g.lineWidth = 3.2; g.stroke()
+  g.beginPath(); g.arc(60, 60, 20.5, 0, 7); g.lineWidth = 1.1; g.stroke()
+  for (const [d] of ROSE) { const p = new Path2D(d); g.fillStyle = '#fff'; g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke(p); g.fill(p) }
+  for (const [d, c] of ROSE) { const p = new Path2D(d); g.fillStyle = c; g.fill(p); g.strokeStyle = '#141414'; g.lineWidth = 1; g.stroke(p) }
+  g.beginPath(); g.arc(60, 60, 5, 0, 7); g.fillStyle = '#fff'; g.fill(); g.lineWidth = 1.6; g.strokeStyle = '#141414'; g.stroke()
+  g.beginPath(); g.arc(60, 60, 2.4, 0, 7); g.fillStyle = '#141414'; g.fill()
+  g.font = '700 13px Roboto, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'alphabetic'
+  for (const [t, tx, ty] of [['U', 60, 13], ['T', 110, 64], ['S', 60, 115], ['B', 10, 64]]) { g.lineWidth = 3; g.strokeStyle = '#fff'; g.strokeText(t, tx, ty); g.fillStyle = '#141414'; g.fillText(t, tx, ty) }
   g.restore()
 }
 function drawInset (g, x, y, s, p, zoom) {
@@ -131,7 +154,7 @@ function settings (onSave, sample) {
     grp('Format koordinat & waktu', sel('fmt', 'Koordinat', { dd: 'Desimal (DD) · -1.388080', dms: 'Derajat-menit-detik (DMS)', ddm: 'Derajat-menit desimal (DDM)', utm: 'UTM', dd_utm: 'Desimal + UTM', dms_utm: 'DMS + UTM' }) + sel('dateFmt', 'Tanggal', { long: '17 Desember 2026', short: '17/12/2026', iso: '2026-12-17' }) + sel('zone', 'Zona waktu', { 7: 'WIB', 8: 'WITA', 9: 'WIT', 0: 'UTC' })) +
     grp('Huruf', sel('font', 'Jenis huruf', { sans: 'Sans (Roboto)', cond: 'Sans rapat', serif: 'Serif', mono: 'Monospace' }) + rng('size', 'Ukuran huruf', 2, 6.5, 0.1) + sw('bold', 'Semua tebal') + '<label class="row line">Warna huruf<input type=color data-k="color"></label>' + sw('outline', 'Garis tepi huruf')) +
     grp('Latar belakang & posisi', sel('bg', 'Latar', { none: 'Tanpa latar', shadow: 'Bayangan lembut', box: 'Kotak' }) + '<label class="row line">Warna kotak<input type=color data-k="bgColor"></label>' + rng('bgAlpha', 'Kepekatan kotak', 10, 100, 5) + sel('pos', 'Posisi teks', { bl: 'Kiri bawah', bc: 'Tengah bawah', br: 'Kanan bawah', tl: 'Kiri atas', tr: 'Kanan atas' })) +
-    grp('Kompas, peta inset & logo', sw('compass', 'Panah utara') + sw('inset', 'Peta inset (jalur & posisi)') + rng('insetZoom', 'Perbesaran peta inset', 1, 8, 0.5) + sw('logo', 'Logo instansi') + '<label>Unggah logo (PNG/JPG)<input type=file id=gtLogo accept="image/png,image/jpeg"></label>' + sel('elPos', 'Posisi elemen', { tr: 'Kanan atas', tl: 'Kiri atas', br: 'Kanan bawah', bl: 'Kiri bawah' }) + rng('elSize', 'Ukuran elemen', 12, 32, 1)) +
+    grp('Kompas, peta inset & logo', sw('compass', 'Kompas (U, T, S, B)') + sw('inset', 'Peta inset (jalur & posisi)') + rng('insetZoom', 'Perbesaran peta inset', 1, 8, 0.5) + sw('logo', 'Logo instansi') + '<label>Unggah logo (PNG/JPG)<input type=file id=gtLogo accept="image/png,image/jpeg"></label>' + sel('elPos', 'Posisi elemen', { tr: 'Kanan atas', tl: 'Kiri atas', br: 'Kanan bawah', bl: 'Kiri bawah' }) + rng('elSize', 'Ukuran elemen', 12, 32, 1)) +
     '<button class="wide primary" id=gtSave>Simpan pengaturan</button><button class=wide id=gtReset>Kembalikan bawaan (teks saja)</button><p class=muted>Info geotag dipasang pada foto saat diekspor. Foto asli tetap tersimpan, dan koordinat selalu tertulis di data EXIF.</p>')
   const ctrls = [...$('sheet').querySelectorAll('[data-k]')]
   const paintPrev = () => {
@@ -148,5 +171,5 @@ function settings (onSave, sample) {
   sync()
 }
 
-window.Stamp = { paint, lines, settings, get pref () { return pref } }
+window.Stamp = { paint, lines, settings, roseSVG, get pref () { return pref } }
 })()

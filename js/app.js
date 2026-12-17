@@ -238,6 +238,7 @@ function renderRec () {
 // ================= Peta =================
 let map
 function initMap () {
+  $('north').innerHTML = Stamp.roseSVG()
   const last = Prefs.get('lastFix', null), view = Prefs.get('view', null)
   map = new TileMap($('map'), view || (last ? { lat: last.lat, lon: last.lon, zoom: 16 } : { lat: -1.4, lon: 120.75, zoom: 5 }))
   map.setBase(Prefs.get('basemap', 'osm'))
