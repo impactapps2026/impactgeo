@@ -27,7 +27,7 @@ class TileMap {
   constructor (host, opts = {}) {
     this.host = host
     this.lat = opts.lat ?? -1.4; this.lon = opts.lon ?? 120.75; this.zoom = opts.zoom ?? 5
-    this.minZoom = 2; this.maxZoom = 22; this.base = 'osm'; this.pdf = null
+    this.minZoom = 2; this.maxZoom = 22; this.base = 'osm'; this.pdf = null; this.bearing = 0; this.onRotate = null
     host.classList.add('tilemap')
     this.tilesEl = document.createElement('div'); this.tilesEl.className = 'tm-tiles'
     this.pdfEl = document.createElement('div'); this.pdfEl.className = 'tm-pdf'
@@ -54,15 +54,28 @@ class TileMap {
     this.render()
   }
   worldSize (z = this.zoom) { return TILE * Math.pow(2, z) }
+  _rot (x, y, deg) { if (!deg) return { x, y }; const a = deg * Math.PI / 180, cx = this.w / 2, cy = this.cy(), dx = x - cx, dy = y - cy; return { x: cx + dx * Math.cos(a) - dy * Math.sin(a), y: cy + dx * Math.sin(a) + dy * Math.cos(a) } }
+  setBearing (b, sx = this.w / 2, sy = this.cy()) {
+    b = ((b % 360) + 540) % 360 - 180
+    const before = this.screenToMerc(sx, sy); this.bearing = b
+    const after = this.screenToMerc(sx, sy), c = project(this.lat, this.lon)
+    this.setMercView(c.x + before.x - after.x, c.y + before.y - after.y)
+    this.onRotate && this.onRotate(this.bearing)
+  }
+  animateBearing (to) {
+    const from = this.bearing, d = ((to - from + 540) % 360) - 180, t0 = performance.now()
+    const step = now => { const k = Math.min(1, (now - t0) / 300), e = 1 - Math.pow(1 - k, 3); this.setBearing(from + d * e); if (k < 1) requestAnimationFrame(step) }
+    requestAnimationFrame(step)
+  }
   cy () { return this.h / 2 + this.centerOffset }
   toScreen (lat, lon) {
     const ws = this.worldSize(), c = project(this.lat, this.lon), p = project(lat, lon)
     let dx = (p.x - c.x) * ws; if (dx > ws / 2) dx -= ws; if (dx < -ws / 2) dx += ws
-    return { x: this.w / 2 + dx, y: this.cy() + (p.y - c.y) * ws }
+    return this._rot(this.w / 2 + dx, this.cy() + (p.y - c.y) * ws, -this.bearing)
   }
-  mercToScreen (mx, my) { const ws = this.worldSize(), c = project(this.lat, this.lon); return { x: this.w / 2 + (mx - c.x) * ws, y: this.cy() + (my - c.y) * ws } }
+  mercToScreen (mx, my) { const ws = this.worldSize(), c = project(this.lat, this.lon); return this._rot(this.w / 2 + (mx - c.x) * ws, this.cy() + (my - c.y) * ws, -this.bearing) }
   toLatLon (sx, sy) { const m = this.screenToMerc(sx, sy); return unproject(m.x, m.y) }
-  screenToMerc (sx, sy) { const ws = this.worldSize(), c = project(this.lat, this.lon); return { x: c.x + (sx - this.w / 2) / ws, y: c.y + (sy - this.cy()) / ws } }
+  screenToMerc (sx, sy) { const u = this._rot(sx, sy, this.bearing), ws = this.worldSize(), c = project(this.lat, this.lon); return { x: c.x + (u.x - this.w / 2) / ws, y: c.y + (u.y - this.cy()) / ws } }
   metersPerPixel () { return 156543.03392 * Math.cos(this.lat * Math.PI / 180) / Math.pow(2, this.zoom) }
   setView (lat, lon, zoom) { this.lat = clampLat(lat); this.lon = ((lon + 540) % 360) - 180; if (zoom != null) this.zoom = Math.max(this.minZoom, Math.min(this.maxZoom, zoom)); this.render() }
   setMercView (mx, my, zoom) { const p = unproject(mx, my); this.setView(p.lat, p.lon, zoom) }
@@ -93,6 +106,8 @@ class TileMap {
   render () { if (this._raf) return; this._raf = requestAnimationFrame(() => { this._raf = 0; this._draw() }) }
   _draw () {
     if (!this.w) return
+    const rt = this.bearing ? 'rotate(' + (-this.bearing).toFixed(2) + 'deg)' : ''
+    for (const el of [this.tilesEl, this.pdfEl]) { el.style.transformOrigin = (this.w / 2) + 'px ' + this.cy() + 'px'; el.style.transform = rt }
     this._drawTiles()
     if (this.pdf) this._drawPdf()
     const g = this.canvas.getContext('2d')
@@ -111,6 +126,7 @@ class TileMap {
   _range (z) {
     const scale = Math.pow(2, this.zoom - z), size = TILE * scale, n = Math.pow(2, z)
     const c = project(this.lat, this.lon), cx = c.x * n, cy = c.y * n
+    if (this.bearing) { const R = Math.hypot(this.w, this.h) / 2 + Math.abs(this.centerOffset); return { scale, size, n, cx, cy, x0: Math.floor(cx - R / size), x1: Math.floor(cx + R / size), y0: Math.max(0, Math.floor(cy - R / size)), y1: Math.min(n - 1, Math.floor(cy + R / size)) } }
     return { scale, size, n, cx, cy, x0: Math.floor(cx - this.w / 2 / size), x1: Math.floor(cx + this.w / 2 / size), y0: Math.max(0, Math.floor(cy - this.cy() / size)), y1: Math.min(n - 1, Math.floor(cy + (this.h - this.cy()) / size)) }
   }
   _place (el, tx, ty, R) {
@@ -187,6 +203,9 @@ class TileMap {
       if (this.pointers.size === 2 && pinch) {
         moved = true
         const now = this._pinchState()
+        let da = ((now.a - pinch.a) * 180 / Math.PI + 540) % 360 - 180
+        if (!pinch.rotating && Math.abs(da) > 12 && this.rotatable !== false) { pinch.rotating = true; pinch.a = now.a; pinch.bearing = this.bearing; da = 0; this.onUserRotate && this.onUserRotate() }
+        if (pinch.rotating) { let b = pinch.bearing - da; if (Math.abs(((b + 540) % 360) - 180) < 4) b = 0; this.setBearing(b, now.x - r.left, now.y - r.top) }
         this.zoomAround(now.x - r.left, now.y - r.top, pinch.zoom + Math.log2(now.d / pinch.d))
         this.panBy(-(now.x - pinch.x), -(now.y - pinch.y)); pinch.x = now.x; pinch.y = now.y
         this.onUserMove && this.onUserMove()
@@ -205,14 +224,15 @@ class TileMap {
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up)
     el.addEventListener('wheel', e => { e.preventDefault(); const r = el.getBoundingClientRect(); this.zoomAround(e.clientX - r.left, e.clientY - r.top, this.zoom - e.deltaY * 0.0025); this.onUserMove && this.onUserMove() }, { passive: false })
   }
-  _pinchState () { const [a, b] = [...this.pointers.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), zoom: this.zoom } }
+  _pinchState () { const [a, b] = [...this.pointers.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), a: Math.atan2(b.y - a.y, b.x - a.x), zoom: this.zoom, bearing: this.bearing } }
 }
 
 // Unduh tile area terlihat untuk dipakai offline
 function areaJobs (map, maxExtra) {
   const spec = BASEMAPS[map.base], jobs = new Map()
   const z0 = Math.max(1, Math.floor(map.zoom)), z1 = Math.min(18, z0 + maxExtra)
-  const a = map.screenToMerc(0, 0), b = map.screenToMerc(map.w, map.h)
+  const cs = [[0, 0], [map.w, 0], [0, map.h], [map.w, map.h]].map(([x, y]) => map.screenToMerc(x, y))
+  const a = { x: Math.min(...cs.map(c => c.x)), y: Math.min(...cs.map(c => c.y)) }, b = { x: Math.max(...cs.map(c => c.x)), y: Math.max(...cs.map(c => c.y)) }
   for (const L of spec.layers) for (let z = z0; z <= z1; z++) {
     const zz = Math.min(z, L.native || L.max), n = Math.pow(2, zz)
     for (let x = Math.floor(a.x * n); x <= Math.floor(b.x * n); x++) for (let y = Math.max(0, Math.floor(a.y * n)); y <= Math.min(n - 1, Math.floor(b.y * n)); y++) {
