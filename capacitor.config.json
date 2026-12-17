@@ -2,7 +2,7 @@
   "appId": "id.impactbumi.impactgeo",
   "appName": "ImpactGeo",
   "webDir": "www",
-  "appendUserAgent": "ImpactGeo/3.0 (+https://github.com/impactapps2026/impactgeo)",
+  "appendUserAgent": "ImpactGeo/3.1 (+https://github.com/impactapps2026/impactgeo)",
   "backgroundColor": "#2D1C76",
   "android": { "allowMixedContent": false }
 }

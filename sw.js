@@ -1,5 +1,5 @@
 // Cache aplikasi agar tetap bisa dibuka tanpa sinyal, dan cache tile peta yang pernah dilihat.
-const APP = 'impactgeo-app-v3', TILES = 'impactgeo-tiles-v1', MAX_TILES = 4000
+const APP = 'impactgeo-app-v3-1', TILES = 'impactgeo-tiles-v1', MAX_TILES = 4000
 const FILES = ['./', './index.html', './css/app.css', './js/store.js', './js/geo.js', './js/exif.js', './js/map.js', './js/export.js', './js/stamp.js', './js/pdfmap.js', './js/app.js',
   './lib/proj4.js', './lib/fflate.js', './lib/pdf-lib.min.js', './lib/pdfjs/pdf.min.mjs', './lib/pdfjs/pdf.worker.min.mjs',
   './img/logo.png', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png']

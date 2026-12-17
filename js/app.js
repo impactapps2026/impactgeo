@@ -1,4 +1,4 @@
-// ImpactGeo Studio 3.0 — peta dulu: GPS, tracking (juga saat layar mati), titik, foto geotag ber-EXIF,
+// ImpactGeo Studio 3.1 — peta dulu: GPS, tracking (juga saat layar mati), titik, foto geotag ber-EXIF,
 // peta PDF/GeoPDF dengan ikat manual, proyek, ekspor GIS, cadangan.
 'use strict'
 
@@ -800,7 +800,7 @@ function settingsSheet () {
     '<label class="row line">Batas akurasi tracking<select id=sAcc><option value=20>20 m</option><option value=30>30 m</option><option value=50>50 m</option><option value=100>100 m</option></select></label>' +
     '<label class="row line">Jarak minimal antar titik jalur<select id=sDist><option value=1>1 m</option><option value=3>3 m</option><option value=5>5 m</option><option value=10>10 m</option></select></label>' +
     '<label class="row line">Huruf besar<input type=checkbox id=sBig' + (s.big ? ' checked' : '') + '></label><label class="row line">Pasang info geotag pada foto ekspor<input type=checkbox id=sStamp' + (s.stampOn ? ' checked' : '') + '></label>' +
-    '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.0</p>')
+    '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.1</p>')
   $('sFmt').value = s.coordFmt; $('sAcc').value = s.accLimit; $('sDist').value = s.minDist
   $('sSave').onclick = () => { s.staff = $('sStaff').value.trim(); s.coordFmt = $('sFmt').value; s.accLimit = +$('sAcc').value; s.minDist = +$('sDist').value; s.big = $('sBig').checked; s.stampOn = $('sStamp').checked; saveSet(); closeSheet(); renderPanel(); renderData(); toast('Pengaturan disimpan') }
   $('sStampCfg').onclick = () => geotagSettings(); $('sCats').onclick = setupCats; $('sHelp').onclick = helpSheet
