@@ -1,0 +1,6 @@
+{
+  "appId": "id.impactbumi.impactgeo",
+  "appName": "ImpactGeo",
+  "webDir": "www",
+  "android": { "allowMixedContent": false }
+}
