@@ -493,6 +493,19 @@ function updateLiveStamp () {
   $('liveStamp').innerHTML = (f ? '' : '<b style="color:#ffd27a">Menunggu GPS…</b><br>') + L.map((l, i) => i === 0 && o.jenis ? '<b>' + esc(l) + '</b>' : esc(l)).join('<br>')
 }
 function updateThumb () {}
+// Pengaturan Geotag dengan pratinjau langsung (foto terakhir, bingkai kamera, atau contoh)
+async function geotagSettings () {
+  const last = S.photos.at(-1), f = S.fix, v = $('video')
+  let img
+  try {
+    if (last && last.blob) img = await createImageBitmap(last.blob)
+    else if (stream && v.videoWidth) { const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0); img = c }
+    else { const c = document.createElement('canvas'); c.width = 1200; c.height = 900; const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 900); gr.addColorStop(0, '#8fb8d8'); gr.addColorStop(0.5, '#7fa65a'); gr.addColorStop(1, '#2f4a22'); g.fillStyle = gr; g.fillRect(0, 0, 1200, 900); img = c }
+  } catch { const c = document.createElement('canvas'); c.width = 1200; c.height = 900; img = c }
+  const a = cats.active
+  const p = last ? { ...last, code: codeOf(last), cat: cats.cats[last.i] } : { cat: cats.cats[a], code: nextCode(a), lat: f ? f.lat : -1.38808, lon: f ? f.lon : 120.751422, acc: f ? f.acc : 4, alt: f ? f.alt : 412, heading: heading() ?? 135, epoch: Date.now(), note: 'Contoh catatan', extra: {} }
+  Stamp.settings(() => { updateLiveStamp(); renderData() }, () => ({ img, p, ctx: ctx() }))
+}
 async function toJpeg (src, maxSide = 4000) { // normalisasi orientasi + ukuran, hasil JPEG Uint8Array
   const bmp = await createImageBitmap(src, { imageOrientation: 'from-image' })
   const s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas')
@@ -722,7 +735,7 @@ function renderData () {
   $('rTracks').textContent = S.tracks.length + ' jalur · ' + Geo.fmtDist(tot); $('rMarks').textContent = S.marks.length + ' titik'; $('rPhotos').textContent = n + ' foto' + (S.photos.some(p => p.lat == null) ? ' · ada foto tanpa lokasi' : '')
   const has = S.tracks.some(t => t.points.length > 1) || S.marks.length || S.photos.some(p => p.lat != null)
   document.querySelectorAll('#recap [data-ex]').forEach(b => { b.disabled = ['csv', 'pdf', 'cat'].includes(b.dataset.ex) ? !(n || (b.dataset.ex === 'csv' && S.marks.length)) : !has })
-  $('tip').textContent = has ? 'Stempel teks pada foto: ' + (S.set.stampOn ? 'aktif' : 'nonaktif') + ' · file tersimpan di Documents/ImpactGeo' : 'Rekam jalur, tandai titik, atau ambil foto untuk mengaktifkan ekspor.'
+  $('tip').textContent = has ? 'Info geotag pada foto: ' + (S.set.stampOn ? 'aktif' : 'nonaktif') + ' · file tersimpan di Documents/ImpactGeo' : 'Rekam jalur, tandai titik, atau ambil foto untuk mengaktifkan ekspor.'
   $('count').textContent = n
 }
 function tracksSheet () {
@@ -786,11 +799,11 @@ function settingsSheet () {
     '<label class="row line">Format koordinat<select id=sFmt><option value=dd>Desimal</option><option value=dms>Derajat-menit-detik</option><option value=utm>UTM</option></select></label>' +
     '<label class="row line">Batas akurasi tracking<select id=sAcc><option value=20>20 m</option><option value=30>30 m</option><option value=50>50 m</option><option value=100>100 m</option></select></label>' +
     '<label class="row line">Jarak minimal antar titik jalur<select id=sDist><option value=1>1 m</option><option value=3>3 m</option><option value=5>5 m</option><option value=10>10 m</option></select></label>' +
-    '<label class="row line">Huruf besar<input type=checkbox id=sBig' + (s.big ? ' checked' : '') + '></label><label class="row line">Pasang stempel teks pada foto ekspor<input type=checkbox id=sStamp' + (s.stampOn ? ' checked' : '') + '></label>' +
-    '<div class=opts><button id=sStampCfg>Isi & posisi stempel</button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.0</p>')
+    '<label class="row line">Huruf besar<input type=checkbox id=sBig' + (s.big ? ' checked' : '') + '></label><label class="row line">Pasang info geotag pada foto ekspor<input type=checkbox id=sStamp' + (s.stampOn ? ' checked' : '') + '></label>' +
+    '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.0</p>')
   $('sFmt').value = s.coordFmt; $('sAcc').value = s.accLimit; $('sDist').value = s.minDist
   $('sSave').onclick = () => { s.staff = $('sStaff').value.trim(); s.coordFmt = $('sFmt').value; s.accLimit = +$('sAcc').value; s.minDist = +$('sDist').value; s.big = $('sBig').checked; s.stampOn = $('sStamp').checked; saveSet(); closeSheet(); renderPanel(); renderData(); toast('Pengaturan disimpan') }
-  $('sStampCfg').onclick = () => Stamp.settings(); $('sCats').onclick = setupCats; $('sHelp').onclick = helpSheet
+  $('sStampCfg').onclick = () => geotagSettings(); $('sCats').onclick = setupCats; $('sHelp').onclick = helpSheet
 }
 function helpSheet () {
   sheet('Panduan singkat', '<p><b>Peta & Tracking</b> · Tekan Mulai tracking. Rekaman tetap berjalan saat layar mati (ada notifikasi). Tarik panel bawah ke bawah untuk memperluas peta. Tombol Layer: OSM / Satelit, kepekatan PDF, simpan peta offline. Tahan lama di peta untuk menandai titik.</p><p><b>Titik</b> · Menandai lokasi dengan nama, kategori, catatan; bisa dirata-ratakan 15 detik.</p><p><b>Geotag</b> · Pilih kode jenis, tekan tombol putih. Koordinat tersimpan di file foto (EXIF) dan di atribut. Galeri membaca lokasi dari foto.</p><p><b>Peta PDF</b> · Impor PDF/GeoPDF. GeoPDF langsung menampilkan posisi Anda; PDF biasa bisa diikat ke 2–4 titik koordinat.</p><p><b>Hasil</b> · Ekspor SHP, KMZ, GPX, GeoJSON, CSV, PDF; cadangan; pengaturan.</p>')
@@ -854,7 +867,7 @@ function exportMenu () {
   const noLoc = S.photos.filter(p => p.lat == null).length
   sheet('Ekspor · ' + esc(S.proj.name), (none ? '<p class=muted>Belum ada data untuk diekspor.</p>' : '<p class=muted>' + E.tracks.length + ' jalur · ' + E.marks.length + ' titik · ' + E.photos.length + ' foto' + (noLoc ? ' (' + noLoc + ' foto tanpa lokasi tidak ikut)' : '') + '</p>') +
     '<div class=opts><button data-ex=pkg' + (none ? ' disabled' : '') + '>Paket lengkap (ZIP)<small>SHP + KMZ + GPX + GeoJSON + CSV + foto</small></button><button data-ex=shp' + (none ? ' disabled' : '') + '>Shapefile (ZIP)<small>QGIS / ArcGIS, + folder foto</small></button><button data-ex=kmz' + (none ? ' disabled' : '') + '>KMZ<small>Google Earth, foto di popup</small></button><button data-ex=gpx' + (none ? ' disabled' : '') + '>GPX<small>GPS / Avenza</small></button><button data-ex=json' + (none ? ' disabled' : '') + '>GeoJSON</button><button data-ex=csv' + (E.photos.length || E.marks.length ? '' : ' disabled') + '>CSV<small>tabel titik foto & titik lapangan</small></button><button data-ex=pdf' + (E.photos.length ? '' : ' disabled') + '>Laporan PDF foto</button><button data-ex=cat' + (E.photos.length ? '' : ' disabled') + '>ZIP foto per jenis</button></div>' +
-    '<p class=muted>Stempel teks pada foto: ' + (S.set.stampOn ? 'aktif' : 'nonaktif') + ' (ubah di Pengaturan).</p>')
+    '<p class=muted>Info geotag pada foto: ' + (S.set.stampOn ? 'aktif' : 'nonaktif') + ' (ubah di Pengaturan).</p>')
   $('sheet').querySelectorAll('[data-ex]').forEach(b => { b.onclick = () => doExport(b.dataset.ex) })
 }
 function zipCategory (i) {
@@ -934,7 +947,7 @@ const A = {
   collapse () { setMini(!$('panel').classList.contains('mini')) },
   album: () => albumSheet(), marksSheet, tracksSheet,
   zipCat: b => zipCategory(+b.dataset.i),
-  stampCfg: () => Stamp.settings(updateLiveStamp),
+  stampCfg: () => geotagSettings(),
   help: () => helpSheet(),
   addMark () {
     if (S.pdfLayer && !S.pdfLayer.geo) return toast('PDF belum bergeoreferensi')
