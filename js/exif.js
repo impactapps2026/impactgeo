@@ -11,9 +11,10 @@ function buildApp1 (t) {
   const ascii = s => { const b = enc.encode(String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\u00B7\u2022\u2013\u2014]/g, '-').replace(/\u00B0/g, ' deg').replace(/[^\x20-\x7E]/g, '?')); const a = new Uint8Array(b.length + 1); a.set(b); return a }
   const rat = (n, d = 1) => [Math.round(n * d), d]
   const dmsR = v => { v = Math.abs(v); const d = Math.floor(v), m = Math.floor((v - d) * 60), s = ((v - d) * 60 - m) * 60; return [[d, 1], [m, 1], [Math.round(s * 10000), 10000]] }
-  const dt = new Date(t.epoch + (t.tz ?? 8) * 3600000), p = n => String(n).padStart(2, '0')
+  const tz = t.tz ?? -new Date(t.epoch).getTimezoneOffset() / 60
+  const dt = new Date(t.epoch + tz * 3600000), p = n => String(n).padStart(2, '0')
   const dtStr = dt.getUTCFullYear() + ':' + p(dt.getUTCMonth() + 1) + ':' + p(dt.getUTCDate()) + ' ' + p(dt.getUTCHours()) + ':' + p(dt.getUTCMinutes()) + ':' + p(dt.getUTCSeconds())
-  const off = (t.tz ?? 8) >= 0 ? '+' + p(t.tz ?? 8) + ':00' : '-' + p(-(t.tz)) + ':00'
+  const off = (tz >= 0 ? '+' : '-') + p(Math.floor(Math.abs(tz))) + ':' + p(Math.round(Math.abs(tz) % 1 * 60))
   if (t.desc) ifd0.push([0x010E, 2, ascii(t.desc)])
   ifd0.push([0x010F, 2, ascii(t.make || 'ImpactGeo')], [0x0110, 2, ascii('ImpactGeo Studio')])
   // Tag wajib standar EXIF 2.3 agar pembaca ketat (ArcGIS, Windows) menerima berkas
@@ -141,7 +142,7 @@ function parseTiff (v, out) {
   if (out.dateTime) {
     const m = out.dateTime.match(/(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/)
     if (m) {
-      const tz = out.offset ? out.offset : '+08:00'
+      const o = -new Date().getTimezoneOffset(), tz = out.offset ? out.offset : (o >= 0 ? '+' : '-') + String(Math.floor(Math.abs(o) / 60)).padStart(2, '0') + ':' + String(Math.abs(o) % 60).padStart(2, '0')
       out.epoch = Date.parse(m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + tz)
     }
   }

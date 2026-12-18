@@ -79,7 +79,8 @@ function zipStream () {
 const esc = s => String(s ?? '').replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]))
 const pad = n => String(n).padStart(2, '0')
 // waktu ISO lokal dengan zona (WITA default +08:00)
-function isoLocal (t, tz = 8) { const d = new Date(t + tz * 3600000); return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) + 'T' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + (tz >= 0 ? '+' : '-') + pad(Math.abs(tz)) + ':00' }
+const TZ = -new Date().getTimezoneOffset() / 60 // zona waktu HP (WIB +7, WITA +8, WIT +9)
+function isoLocal (t, tz = TZ) { const d = new Date(t + tz * 3600000); return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) + 'T' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + (tz >= 0 ? '+' : '-') + pad(Math.abs(tz)) + ':00' }
 const dateOnly = (t, tz) => isoLocal(t, tz).slice(0, 10), timeOnly = (t, tz) => isoLocal(t, tz).slice(11, 19)
 
 function segments (pts) { const out = []; let cur = []; for (const p of pts) { if (p.seg && cur.length) { out.push(cur); cur = [] } cur.push(p) } if (cur.length) out.push(cur); return out }
@@ -220,5 +221,5 @@ async function xlsx (sheets) {
 }
 const safeName = s => String(s || 'ImpactGeo').normalize('NFKD').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'ImpactGeo'
 
-window.Exporter = { Native, b64, saveFile, zipStream, buildGPX, buildGeoJSON, buildKML, shapefiles, photoRow, markRow, trackRow, csv, xlsx, crc32, safeName, segments, isoLocal }
+window.Exporter = { Native, b64, saveFile, zipStream, buildGPX, buildGeoJSON, buildKML, shapefiles, photoRow, markRow, trackRow, csv, xlsx, crc32, TZ, safeName, segments, isoLocal }
 })()

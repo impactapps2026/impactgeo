@@ -51,8 +51,10 @@ function photoCodes () {
   codeCache = { m, arr: S.photos, len: S.photos.length, ver: codeVer }
   return m
 }
-function codeOf (p) { const c = photoCodes().get(p); if (c) return c; const g = S.photos.filter(q => q.i === p.i); return cats.codes[p.i] + '-' + String(g.indexOf(p) + 1).padStart(4, '0') }
-const nextCode = i => cats.codes[i] + '-' + String(S.photos.filter(q => q.i === i).length + 1).padStart(4, '0')
+function codeOf (p) { if (p.code) return p.code; const c = photoCodes().get(p); if (c) return c; const g = S.photos.filter(q => q.i === p.i); return cats.codes[p.i] + '-' + String(g.indexOf(p) + 1).padStart(4, '0') }
+// ID foto tetap: nomor berikutnya = nomor terbesar jenis itu + 1, jadi ID tidak bergeser saat ada foto dihapus atau dipindah jenis
+const codeNum = c => +(String(c).match(/(\d+)$/) || [0, 0])[1]
+const nextCode = i => cats.codes[i] + '-' + String(Math.max(0, ...S.photos.filter(q => codeOf(q).startsWith(cats.codes[i] + '-')).map(q => codeNum(codeOf(q)))) + 1).padStart(4, '0')
 const trackLen = t => t.distance || 0
 const activeMs = t => (t.activeMs || 0) + (t.state === 1 ? Date.now() - t.resumedAt : 0)
 const trackMeta = t => { const { points, ...m } = t; return m }
@@ -77,6 +79,7 @@ async function openProject (p) {
   for (const t of tracks) t.points = (await DB.by('points', 'trackId', t.id)).sort((a, b) => a.t - b.t)
   S.tracks = tracks.sort((a, b) => a.started - b.started)
   S.photos = photos.sort((a, b) => a.n - b.n)
+  { const legacy = S.photos.filter(q => !q.code); if (legacy.length) { codeCache = null; const m = photoCodes(); for (const q of legacy) { q.code = m.get(q); saveRec(q).catch(() => {}) } } }
   S.marks = marks.sort((a, b) => a.epoch - b.epoch)
   const live = S.tracks.find(t => t.state === 1 || t.state === 2)
   if (live && live.state === 1 && !S.rec) { // aplikasi sempat tertutup saat merekam
@@ -167,7 +170,29 @@ function gpsQ () {
 }
 setInterval(() => { renderPanel(); if (S.rec) renderRec() }, 1000)
 // kompas perangkat
+// Arah kamera belakang (azimut foto) dihitung dari kemiringan HP penuh, bukan hanya putaran mendatar:
+// saat HP tegak untuk memotret, arah "atas layar" tidak sama dengan arah lensa.
+function camHeadingFrom (e) {
+  if (!(e.absolute || e.type === 'deviceorientationabsolute') || e.alpha == null || e.beta == null || e.gamma == null) return null
+  const r = Math.PI / 180, ca = Math.cos(e.alpha * r), sa = Math.sin(e.alpha * r), cb = Math.cos(e.beta * r), sb = Math.sin(e.beta * r), cg = Math.cos(e.gamma * r), sg = Math.sin(e.gamma * r)
+  const vx = -ca * sg - sa * sb * cg, vy = -sa * sg + ca * sb * cg // arah lensa di bidang datar (x timur, y utara)
+  if (Math.hypot(vx, vy) < 0.45) return null // HP hampir mendatar: lensa menghadap tanah
+  return (Math.atan2(vx, vy) * 180 / Math.PI + 360) % 360
+}
+const camHeading = () => S.camHead ?? heading()
+// Posisi HP saat memotret (tampilan aplikasi tetap tegak): 0 = tegak, 90 = miring ke kiri, -90 = miring ke kanan
+let devRot = 0
+window.addEventListener('devicemotion', e => {
+  const g = e.accelerationIncludingGravity; if (!g || g.x == null || g.y == null) return
+  let r = devRot
+  if (Math.abs(g.x) > 6.5 && Math.abs(g.x) > Math.abs(g.y) + 2) r = g.x > 0 ? 90 : -90
+  else if (g.y > 6.5 && g.y > Math.abs(g.x) + 2) r = 0
+  if (r !== devRot) { devRot = r; if (page === 'camera') drawCamOver() }
+})
+let camT = 0
 function onOrient (e) {
+  S.camHead = camHeadingFrom(e)
+  if (page === 'camera' && performance.now() - camT > 100) { camT = performance.now(); if (Stamp.pref.compass || Stamp.pref.azimut || Stamp.pref.inset) drawCamOver() }
   let h = e.webkitCompassHeading != null ? e.webkitCompassHeading : (e.absolute && e.alpha != null ? 360 - e.alpha : null)
   if (h == null) return
   const nh = (h + ((screen.orientation && screen.orientation.angle) || 0) + 360) % 360
@@ -179,7 +204,6 @@ function onOrient (e) {
   orientT = now
   headUpTick()
   map && page === 'mapview' && map.render()
-  if (page === 'camera' && Stamp.pref.compass) drawCamOver()
 }
 let orientT = 0
 if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrient); else window.addEventListener('deviceorientation', onOrient)
@@ -420,7 +444,7 @@ function renderPanel () {
   const f = S.fix, q = gpsQ(), t = S.rec
   $('gpsChip').textContent = q.t; $('gpsChip').className = q.cls
   $('camGps').textContent = q.t; $('camGps').className = q.cls
-  $('shoot').classList.toggle('warn', !f || f.acc > 15)
+  $('shoot').classList.toggle('warn', !f || f.acc > 15 || Date.now() - f.t > 10000)
   $('dashGps').textContent = S.gpsErr || (f ? q.t + ' · ' + fmtCoord(f.lat, f.lon) : 'GPS: mencari sinyal… (pastikan Lokasi HP aktif)')
   $('dist').textContent = Geo.fmtDist(t ? t.distance : 0)
   $('duration').textContent = Geo.fmtDur(t ? activeMs(t) : 0)
@@ -519,10 +543,18 @@ function drawCamOver (now) {
   if (!now) { if (!camOverRaf) camOverRaf = requestAnimationFrame(() => { camOverRaf = 0; drawCamOver(true) }); return }
   const c = $('camOver'), r = $('frame').getBoundingClientRect(); if (!r.width || !S.proj) return
   const dpr = Math.min(2, window.devicePixelRatio || 1), f = S.fix, a = cats.active
-  const p = { cat: cats.cats[a], code: nextCode(a), lat: f ? f.lat : null, lon: f ? f.lon : null, acc: f ? f.acc : null, alt: f ? f.alt : null, heading: heading(), epoch: Date.now(), note: '', extra: {} }
+  const p = { cat: cats.cats[a], code: nextCode(a), lat: f ? f.lat : null, lon: f ? f.lon : null, acc: f ? f.acc : null, alt: f ? f.alt : null, heading: camHeading(), epoch: Date.now(), note: '', extra: {} }
   if (liveSnap && f) p._snapImg = { img: liveSnap.canvas, lat: liveSnap.lat, lon: liveSnap.lon, span: liveSnap.span }
-  Stamp.paint(null, p, Stamp.pref, ctx(), c, 0, { w: r.width * dpr, h: r.height * dpr })
+  const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr)
+  if (!devRot) return Stamp.paint(null, p, Stamp.pref, ctx(), c, 0, { w: W, h: H })
+  // HP dipegang mendatar: info geotag disusun untuk foto lanskap lalu diputar agar terbaca
+  const off = camOffCanvas || (camOffCanvas = document.createElement('canvas'))
+  Stamp.paint(null, p, Stamp.pref, ctx(), off, 0, { w: H, h: W })
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H }
+  const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H)
+  g.translate(W / 2, H / 2); g.rotate(devRot === 90 ? Math.PI / 2 : -Math.PI / 2); g.drawImage(off, -off.width / 2, -off.height / 2); g.setTransform(1, 0, 0, 1, 0, 0)
 }
+let camOffCanvas = null
 // Peta dasar peta inset untuk posisi sekarang (diperbarui saat berpindah)
 async function refreshLiveSnap () {
   const o = Stamp.pref, f = S.fix
@@ -553,7 +585,11 @@ async function cropToFrame (src) {
   const c = document.createElement('canvas'); c.width = cw; c.height = ch
   const g = c.getContext('2d'); g.translate(cw / 2, ch / 2); if (rot) g.rotate(Math.PI / 2)
   g.drawImage(bmp, -bmp.width / 2, -bmp.height / 2); bmp.close && bmp.close()
-  return c
+  if (!devRot) return c
+  // HP dipegang mendatar → foto lanskap yang tegak
+  const o = document.createElement('canvas'); o.width = ch; o.height = cw
+  const q = o.getContext('2d'); q.translate(ch / 2, cw / 2); q.rotate(devRot === 90 ? -Math.PI / 2 : Math.PI / 2); q.drawImage(c, -cw / 2, -ch / 2); c.width = c.height = 0
+  return o
 }
 // Pengaturan Geotag dengan pratinjau langsung (foto terakhir, bingkai kamera, atau contoh)
 async function geotagSettings () {
@@ -584,6 +620,7 @@ async function savePhoto (src, pos, extra = {}) {
   // potret peta dasar inset saat memotret ikut disimpan, jadi foto ekspor tetap punya peta walau nanti offline
   const o = Stamp.pref
   if (liveSnap && p.lat != null && liveSnap.base === Stamp.insetBase() && liveSnap.span >= 800 / o.insetZoom && Geo.dist(liveSnap, p) < liveSnap.span * 0.2) p.snap = { data: liveSnap.canvas.toDataURL('image/jpeg', 0.82), lat: liveSnap.lat, lon: liveSnap.lon, span: liveSnap.span, base: liveSnap.base }
+  p.code = nextCode(p.i)
   S.photos.push(p)
   p.blob = new Blob([Exif.write(j.bytes, exifTags(p))], { type: 'image/jpeg' })
   await DB.put('photos', p)
@@ -608,7 +645,9 @@ function toGallery (p) {
 async function snap () {
   const btn = $('shoot'); if (btn.classList.contains('busy')) return
   const f = S.fix
-  if (!f || Date.now() - f.t > 120000) return toast(S.gpsErr || 'GPS belum terkunci. Tunggu status GPS menunjukkan akurasi, lalu jepret.', 4500)
+  if (!f) return toast(S.gpsErr || 'GPS belum terkunci. Tunggu status GPS menunjukkan akurasi, lalu jepret.', 4500)
+  const age = (Date.now() - f.t) / 1000
+  if (age > 30) return toast('Posisi GPS terakhir ' + Math.round(age) + ' detik lalu, bisa sudah bergeser. Tunggu GPS baru (cari tempat lebih terbuka), lalu jepret.', 5000)
   if (!stream) return toast('Kamera belum siap')
   btn.classList.add('busy')
   try {
@@ -616,7 +655,7 @@ async function snap () {
     $('frame').animate([{ opacity: 0.15 }, { opacity: 1 }], 280)
     if (imgCap) { try { src = await imgCap.takePhoto(photoMax || undefined) } catch (e) { try { src = await imgCap.takePhoto() } catch (e2) { console.warn('takePhoto', e2) } } }
     if (!src) { const v = $('video'), c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0); src = c }
-    const p = await savePhoto(await cropToFrame(src), { ...f, heading: heading() })
+    const p = await savePhoto(await cropToFrame(src), { ...f, heading: camHeading() })
     toGallery(p)
     toast(codeOf(p) + ' · ' + cats.cats[p.i] + ' tersimpan' + (f.acc > 15 ? ' (akurasi ±' + Math.round(f.acc) + ' m)' : ''))
     if (S.proj.fields && S.proj.fields.length) photoSheet(p, true)
@@ -675,7 +714,7 @@ function photoSheet (p, afterSnap = false) {
     } catch (e) { console.warn(e) }
   })()
   $('phSave').onclick = async () => {
-    if (p.i !== +$('phCat').value) codeVer++
+    if (p.i !== +$('phCat').value) { p.i = +$('phCat').value; p.code = null; p.code = nextCode(p.i); codeVer++ }
     p.i = +$('phCat').value; p.note = $('phNote').value.trim(); p.extra = p.extra || {}
     $('sheet').querySelectorAll('[data-fx]').forEach(el => { p.extra[fields[+el.dataset.fx].name] = el.type === 'number' ? (el.value === '' ? '' : +el.value) : el.value })
     const { url: _, ...rec } = p; await DB.put('photos', rec); closeSheet(); renderCats(); renderData(); map.render(); toast('Disimpan')

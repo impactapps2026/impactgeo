@@ -4,14 +4,14 @@
 ;(() => {
 const BASE = {
   jenis: true, coord: true, acc: true, elev: false, azimut: false, time: true, day: false, project: true, staff: false, note: true, extra: false, free: '',
-  fmt: 'dd', dateFmt: 'long', zone: '8',
+  fmt: 'dd', dateFmt: 'long', zone: String([7, 8, 9].includes(-new Date().getTimezoneOffset() / 60) ? -new Date().getTimezoneOffset() / 60 : 8),
   font: 'sans', size: 3.6, bold: false, color: '#ffffff', outline: true,
   bg: 'none', bgColor: '#101326', bgAlpha: 60,
   pos: 'bl', compass: true, inset: true, insetZoom: 3, insetBase: 'auto', logo: false, logoData: '', elPos: 'tr', elSize: 22
 }
 let pref = { ...BASE, ...Prefs.get('stamp4', {}) }
 // 3.2: kompas & peta inset aktif secara bawaan (sebelumnya mati sehingga tidak muncul)
-if (!pref.v32) { pref.compass = true; pref.inset = true; pref.insetBase = pref.insetBase || 'auto'; pref.v32 = 1; Prefs.set('stamp4', pref) }
+if (!pref.v32) { if (!Prefs.get('stamp4', null) || Prefs.get('stamp4', {}).zone == null) pref.zone = BASE.zone; pref.compass = true; pref.inset = true; pref.insetBase = pref.insetBase || 'auto'; pref.v32 = 1; Prefs.set('stamp4', pref) }
 let logoImg = new Image(); if (pref.logoData) logoImg.src = pref.logoData
 const FONTS = { sans: 'Roboto, Arial, sans-serif', cond: '"Roboto Condensed", "Arial Narrow", sans-serif', serif: 'Georgia, "Times New Roman", serif', mono: '"Roboto Mono", Consolas, monospace' }
 const pad = n => String(n).padStart(2, '0')
