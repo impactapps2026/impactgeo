@@ -30,7 +30,7 @@ const needPdfLib = () => window.PDFLib ? Promise.resolve() : (pdfLibP ||= loadSc
 
 // ================= Status =================
 const S = {
-  set: Object.assign({ staff: '', coordFmt: 'dd', accLimit: 50, minDist: 3, big: false, stampOn: true }, Prefs.get('set3', {})),
+  set: Object.assign({ staff: '', coordFmt: 'dd', accLimit: 50, minDist: 3, big: false, stampOn: true, toGallery: true, camRatio: '4:3' }, Prefs.get('set3', {})),
   projects: [], proj: null, tracks: [], photos: [], marks: [], docs: [],
   fix: null, gpsErr: null, compass: null, course: null,
   rec: null, tab: 'map', follow: true, measuring: false, mpts: [], tie: null, placing: null, nav: null,
@@ -41,7 +41,17 @@ cats.enabled = cats.enabled || cats.cats.map(() => true)
 const saveCats = () => Prefs.set('cats', cats)
 const saveSet = () => { Prefs.set('set3', S.set); document.body.classList.toggle('big', !!S.set.big) }
 const ctx = () => ({ project: S.proj ? S.proj.name : '', block: S.proj ? S.proj.block : '', staff: S.set.staff, fields: S.proj ? S.proj.fields || [] : [] })
-function codeOf (p) { const g = S.photos.filter(q => q.i === p.i); return cats.codes[p.i] + '-' + String(g.indexOf(p) + 1).padStart(4, '0') }
+// ID foto (DRN-0001…) dihitung sekali lalu disimpan; dihitung ulang hanya saat daftar foto berubah
+let codeCache = null, codeVer = 0
+function photoCodes () {
+  const c = codeCache
+  if (c && c.arr === S.photos && c.len === S.photos.length && c.ver === codeVer) return c.m
+  const m = new Map(), cnt = {}
+  for (const q of S.photos) { cnt[q.i] = (cnt[q.i] || 0) + 1; m.set(q, cats.codes[q.i] + '-' + String(cnt[q.i]).padStart(4, '0')) }
+  codeCache = { m, arr: S.photos, len: S.photos.length, ver: codeVer }
+  return m
+}
+function codeOf (p) { const c = photoCodes().get(p); if (c) return c; const g = S.photos.filter(q => q.i === p.i); return cats.codes[p.i] + '-' + String(g.indexOf(p) + 1).padStart(4, '0') }
 const nextCode = i => cats.codes[i] + '-' + String(S.photos.filter(q => q.i === i).length + 1).padStart(4, '0')
 const trackLen = t => t.distance || 0
 const activeMs = t => (t.activeMs || 0) + (t.state === 1 ? Date.now() - t.resumedAt : 0)
@@ -94,13 +104,13 @@ function go (k) {
   if (k !== page) prevPage = page
   page = k
   for (const n of PAGES) $(n).hidden = n !== k
-  $('app').classList.toggle('first', k === 'start')
+  $('app').classList.toggle('first', k === 'start'); $('app').classList.toggle('cam', k === 'camera')
   document.querySelectorAll('#dock [data-go]').forEach(b => b.classList.toggle('active', b.dataset.go === k))
   if (k === 'camera') startCamera(); else stopCamera()
   if (k === 'mapview') setTimeout(() => { map.resize(); layoutMap() }, 0)
   if (k === 'library') renderDocs()
   if (k === 'dash' || k === 'recap') renderData()
-  if (k === 'camera') { renderCats(); updateLiveStamp() }
+  if (k === 'camera') { renderCats(); setTimeout(layoutCam, 0); refreshLiveSnap() }
   const el = $(k); if (el && k !== 'mapview') el.scrollTop = 0
 }
 const showTab = k => go({ map: 'mapview', maps: 'library', data: 'recap' }[k] || k)
@@ -160,10 +170,18 @@ setInterval(() => { renderPanel(); if (S.rec) renderRec() }, 1000)
 function onOrient (e) {
   let h = e.webkitCompassHeading != null ? e.webkitCompassHeading : (e.absolute && e.alpha != null ? 360 - e.alpha : null)
   if (h == null) return
-  S.compass = (h + ((screen.orientation && screen.orientation.angle) || 0) + 360) % 360
+  const nh = (h + ((screen.orientation && screen.orientation.angle) || 0) + 360) % 360
+  const prev = S.compass; S.compass = nh
+  // sensor kompas mengirim puluhan data per detik: gambar ulang hanya bila arah berubah ≥1,5° dan maks ~20×/detik
+  const now = performance.now()
+  if (prev != null && Math.abs(((nh - prev + 540) % 360) - 180) < 1.5) { S.compass = prev; return }
+  if (now - orientT < 50) return
+  orientT = now
   headUpTick()
   map && page === 'mapview' && map.render()
+  if (page === 'camera' && Stamp.pref.compass) drawCamOver()
 }
+let orientT = 0
 if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrient); else window.addEventListener('deviceorientation', onOrient)
 const heading = () => S.compass ?? S.course
 // Peta mengikuti arah HP (heading-up)
@@ -293,10 +311,14 @@ function drawOverlay (g, m) {
   if (geoView && sh.track) for (const t of S.tracks) {
     if (t.points.length < 2) continue
     const live = t === S.rec
-    for (const [col, w] of [['#ffffff', live ? 8 : 6], [live ? '#e53935' : '#6a3fd8', live ? 4.5 : 3.5]]) {
-      g.strokeStyle = col; g.lineWidth = w; g.beginPath()
-      t.points.forEach((p, i) => { const s = m.toScreen(p.lat, p.lon); (i && !p.seg ? g.lineTo : g.moveTo).call(g, s.x, s.y) }); g.stroke()
+    const path = new Path2D(), n = t.points.length; let lx = -1e9, ly = -1e9
+    for (let i = 0; i < n; i++) { // titik yang jatuh di piksel yang sama dilewati
+      const p = t.points[i], s = m.toScreen(p.lat, p.lon)
+      if (i && !p.seg && i < n - 1 && Math.abs(s.x - lx) < 1.5 && Math.abs(s.y - ly) < 1.5) continue
+      if (i && !p.seg) path.lineTo(s.x, s.y); else path.moveTo(s.x, s.y)
+      lx = s.x; ly = s.y
     }
+    for (const [col, w] of [['#ffffff', live ? 8 : 6], [live ? '#e53935' : '#6a3fd8', live ? 4.5 : 3.5]]) { g.strokeStyle = col; g.lineWidth = w; g.stroke(path) }
   }
   if (geoView && S.nav && S.fix) { const a = m.toScreen(S.fix.lat, S.fix.lon), b = m.toScreen(S.nav.lat, S.nav.lon); g.setLineDash([8, 6]); g.strokeStyle = '#e53935'; g.lineWidth = 2.5; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.setLineDash([]) }
   g.font = 'bold 11px Roboto,sans-serif'; g.textAlign = 'center'
@@ -397,7 +419,7 @@ async function offlineMenu () {
 function renderPanel () {
   const f = S.fix, q = gpsQ(), t = S.rec
   $('gpsChip').textContent = q.t; $('gpsChip').className = q.cls
-  $('camGps').textContent = q.t
+  $('camGps').textContent = q.t; $('camGps').className = q.cls
   $('shoot').classList.toggle('warn', !f || f.acc > 15)
   $('dashGps').textContent = S.gpsErr || (f ? q.t + ' · ' + fmtCoord(f.lat, f.lon) : 'GPS: mencari sinyal… (pastikan Lokasi HP aktif)')
   $('dist').textContent = Geo.fmtDist(t ? t.distance : 0)
@@ -455,44 +477,84 @@ function markSheet (mk) {
   $('mkDel').onclick = async () => { if (!await ask('Hapus titik?', esc(mk.name) + ' akan dihapus.', 'Hapus', true)) return; await DB.del('marks', mk.id); S.marks.splice(S.marks.indexOf(mk), 1); if (S.nav === mk) S.nav = null; renderData(); map.render() }
 }
 
-// ================= Kamera =================
-let stream = null, facing = 'environment', starting = false, imgCap = null, torchOn = false
+// ================= Kamera (layar penuh, info geotag tampil langsung) =================
+let stream = null, facing = 'environment', starting = false, imgCap = null, torchOn = false, photoMax = null
+const camRatio = () => S.set.camRatio === '16:9' ? 16 / 9 : 4 / 3 // tinggi/lebar (potret)
 function openCamera () { go('camera') }
 function closeCamera () { go(prevPage === 'camera' || prevPage === 'start' ? 'mapview' : prevPage) }
 async function startCamera () {
   if (stream || starting || page !== 'camera') return
   starting = true; $('camMsg').hidden = true
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facing }, width: { ideal: 4032 }, height: { ideal: 3024 } }, audio: false })
+    const wide = S.set.camRatio === '16:9'
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: wide ? 1080 : 1440 }, aspectRatio: { ideal: wide ? 16 / 9 : 4 / 3 } }, audio: false })
     if (page !== 'camera') { stopCamera(); return }
     const v = $('video'); v.srcObject = stream; await v.play().catch(() => {})
     const track = stream.getVideoTracks()[0], caps = track.getCapabilities ? track.getCapabilities() : {}
-    imgCap = 'ImageCapture' in window ? new ImageCapture(track) : null
-    $('torchBtn').hidden = !caps.torch; torchOn = false
+    imgCap = 'ImageCapture' in window ? new ImageCapture(track) : null; photoMax = null
+    if (imgCap && imgCap.getPhotoCapabilities) imgCap.getPhotoCapabilities().then(c => { if (c.imageWidth && c.imageWidth.max) photoMax = { imageWidth: c.imageWidth.max, imageHeight: c.imageHeight.max } }).catch(() => {})
+    $('torchBtn').hidden = !caps.torch; torchOn = false; $('torchBtn').classList.remove('on')
     const z = $('zoom'); if (caps.zoom && caps.zoom.max > caps.zoom.min) { z.hidden = false; z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, 10); z.step = caps.zoom.step || 0.1; z.value = caps.zoom.min; z.oninput = () => track.applyConstraints({ advanced: [{ zoom: +z.value }] }).catch(() => {}) } else z.hidden = true
   } catch (e) {
     stream = null; $('camMsg').hidden = false
-    $('camMsg').innerHTML = '<b>Kamera belum aktif</b><span>' + esc(e && e.name === 'NotAllowedError' ? 'Izin kamera ditolak. Buka Pengaturan HP › Aplikasi › ImpactGeo › Izin › Kamera › Izinkan.' : e && e.name === 'NotReadableError' ? 'Kamera dipakai aplikasi lain. Tutup aplikasi itu lalu coba lagi.' : 'Kamera tidak dapat dibuka (' + (e && e.name || e) + ').') + '</span><button class=primary data-act="camRetry">Coba lagi</button><button data-act="gallery">Ambil dari galeri</button>'
-  } finally { starting = false }
+    $('camMsg').innerHTML = '<b>Kamera belum aktif</b><span>' + esc(e && e.name === 'NotAllowedError' ? 'Izin kamera ditolak. Buka Pengaturan HP › Aplikasi › ImpactGeo › Izin › Kamera › Izinkan.' : e && e.name === 'NotReadableError' ? 'Kamera dipakai aplikasi lain. Tutup aplikasi itu lalu coba lagi.' : 'Kamera tidak dapat dibuka (' + (e && e.name || e) + ').') + '</span><button class=primary data-act="camRetry">Coba lagi</button><button data-act="gallery">Ambil dari galeri</button><button data-act="closeCamera">Kembali</button>'
+  } finally { starting = false; layoutCam() }
 }
 function stopCamera () { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; imgCap = null; $('video').srcObject = null } }
+// Bingkai foto: 4:3 di bawah bilah atas (seperti kamera HP), 16:9 hampir penuh layar
+function layoutCam () {
+  if (page !== 'camera') return
+  const v = $('view').getBoundingClientRect(), A = camRatio(), top0 = $('camera').querySelector('.camtop').offsetHeight - 14, bot = $('camera').querySelector('.cambottom').offsetHeight - 22
+  let fw = v.width, fh = fw * A; if (fh > v.height) { fh = v.height; fw = fh / A }
+  const top = v.height - fh - top0 >= bot ? top0 : Math.max(0, v.height - bot - fh)
+  Object.assign($('frame').style, { width: fw + 'px', height: fh + 'px', left: (v.width - fw) / 2 + 'px', top: top + 'px' })
+  $('ratioBtn').textContent = S.set.camRatio === '16:9' ? '16:9' : '4:3'
+  drawCamOver(true)
+}
+window.addEventListener('resize', () => layoutCam())
+// Lapisan info geotag di atas kamera = persis yang akan terpasang di foto
+let camOverRaf = 0, liveSnap = null, liveSnapBusy = false
+function drawCamOver (now) {
+  if (page !== 'camera') return
+  if (!now) { if (!camOverRaf) camOverRaf = requestAnimationFrame(() => { camOverRaf = 0; drawCamOver(true) }); return }
+  const c = $('camOver'), r = $('frame').getBoundingClientRect(); if (!r.width || !S.proj) return
+  const dpr = Math.min(2, window.devicePixelRatio || 1), f = S.fix, a = cats.active
+  const p = { cat: cats.cats[a], code: nextCode(a), lat: f ? f.lat : null, lon: f ? f.lon : null, acc: f ? f.acc : null, alt: f ? f.alt : null, heading: heading(), epoch: Date.now(), note: '', extra: {} }
+  if (liveSnap && f) p._snapImg = { img: liveSnap.canvas, lat: liveSnap.lat, lon: liveSnap.lon, span: liveSnap.span }
+  Stamp.paint(null, p, Stamp.pref, ctx(), c, 0, { w: r.width * dpr, h: r.height * dpr })
+}
+// Peta dasar peta inset untuk posisi sekarang (diperbarui saat berpindah)
+async function refreshLiveSnap () {
+  const o = Stamp.pref, f = S.fix
+  if (!o.inset || !f || liveSnapBusy || Stamp.insetBase() === 'none') return
+  const span = 800 / o.insetZoom * 1.5, base = Stamp.insetBase()
+  if (liveSnap && liveSnap.base === base && Math.abs(liveSnap.span - span) < 1 && Geo.dist(liveSnap, f) < span * 0.12) return
+  liveSnapBusy = true
+  try { const s = await Stamp.mapSnap(f.lat, f.lon, span, base); if (s) { liveSnap = s; drawCamOver() } } catch (e) { console.warn(e) } finally { liveSnapBusy = false }
+}
+setInterval(() => { if (page === 'camera') refreshLiveSnap() }, 3000)
 function renderCats () {
-  const a = cats.active, en = cats.enabled, total = en.filter(Boolean).length
-  $('jenis').style.setProperty('--cols', Math.min(5, Math.ceil(total / Math.ceil(total / 5))))
-  $('current').innerHTML = '<strong>' + esc(cats.cats[a]) + '</strong>&nbsp;· ' + S.photos.filter(p => p.i === a).length + ' foto'
-  $('jenis').innerHTML = cats.cats.map((c, i) => en[i] ? '<button title="' + esc(c) + '" aria-pressed="' + (a === i) + '" data-act="chooseCat" data-i="' + i + '">' + esc(cats.codes[i]) + '</button>' : '').join('')
+  const a = cats.active, en = cats.enabled
+  $('jenis').innerHTML = cats.cats.map((c, i) => en[i] ? '<button aria-pressed="' + (a === i) + '" data-act="chooseCat" data-i="' + i + '">' + esc(c) + '</button>' : '').join('') + '<button class=add data-act="setupCats">＋ Jenis</button>'
+  const act = $('jenis').querySelector('[aria-pressed=true]'); if (act && page === 'camera') act.scrollIntoView({ block: 'nearest', inline: 'center' })
   $('count').textContent = S.photos.length
-  if (S.proj) $('camSub').textContent = S.proj.name + (S.proj.block ? ' · ' + S.proj.block : '')
-  updateLiveStamp()
+  const last = S.photos.at(-1); if (last && last.thumb) $('lastThumb').src = last.thumb; else $('lastThumb').removeAttribute('src')
+  drawCamOver()
 }
-function updateLiveStamp () {
-  const f = S.fix, a = cats.active, o = Stamp.pref
-  if (!S.proj) return
-  const p = { cat: cats.cats[a], code: nextCode(a), lat: f ? f.lat : null, lon: f ? f.lon : null, acc: f ? f.acc : null, epoch: Date.now(), note: '' }
-  const L = Stamp.lines(p, o, ctx())
-  $('liveStamp').innerHTML = (f ? '' : '<b style="color:#ffd27a">Menunggu GPS…</b><br>') + L.map((l, i) => i === 0 && o.jenis ? '<b>' + esc(l) + '</b>' : esc(l)).join('<br>')
+function updateLiveStamp () { drawCamOver() }
+// Foto hasil jepretan dipotong sama dengan bingkai pratinjau (apa yang terlihat = yang tersimpan)
+async function cropToFrame (src) {
+  let bmp = await createImageBitmap(src, { imageOrientation: 'from-image' })
+  const v = $('video'), portraitView = v.videoHeight >= v.videoWidth
+  let w = bmp.width, h = bmp.height, rot = (h >= w) !== portraitView && v.videoWidth > 0
+  if (rot) [w, h] = [h, w]
+  const fr = $('frame').getBoundingClientRect(), A = fr.height / fr.width // tinggi/lebar bingkai
+  let cw = w, ch = Math.round(w * A); if (ch > h) { ch = h; cw = Math.round(h / A) }
+  const c = document.createElement('canvas'); c.width = cw; c.height = ch
+  const g = c.getContext('2d'); g.translate(cw / 2, ch / 2); if (rot) g.rotate(Math.PI / 2)
+  g.drawImage(bmp, -bmp.width / 2, -bmp.height / 2); bmp.close && bmp.close()
+  return c
 }
-function updateThumb () {}
 // Pengaturan Geotag dengan pratinjau langsung (foto terakhir, bingkai kamera, atau contoh)
 async function geotagSettings () {
   const last = S.photos.at(-1), f = S.fix, v = $('video')
@@ -504,7 +566,7 @@ async function geotagSettings () {
   } catch { const c = document.createElement('canvas'); c.width = 1200; c.height = 900; img = c }
   const a = cats.active
   const p = last ? { ...last, code: codeOf(last), cat: cats.cats[last.i] } : { cat: cats.cats[a], code: nextCode(a), lat: f ? f.lat : -1.38808, lon: f ? f.lon : 120.751422, acc: f ? f.acc : 4, alt: f ? f.alt : 412, heading: heading() ?? 135, epoch: Date.now(), note: 'Contoh catatan', extra: {} }
-  Stamp.settings(() => { updateLiveStamp(); renderData() }, () => ({ img, p, ctx: ctx() }))
+  Stamp.settings(() => { liveSnap = null; refreshLiveSnap(); drawCamOver(); renderData() }, () => ({ img, p, ctx: ctx() }))
 }
 async function toJpeg (src, maxSide = 4000) { // normalisasi orientasi + ukuran, hasil JPEG Uint8Array
   const bmp = await createImageBitmap(src, { imageOrientation: 'from-image' })
@@ -519,11 +581,29 @@ async function savePhoto (src, pos, extra = {}) {
   const n = (Math.max(0, ...S.photos.map(p => p.n), Prefs.get('maxN', 0))) + 1; Prefs.set('maxN', n)
   const j = await toJpeg(src)
   const p = { n, projectId: S.proj.id, i: cats.active, epoch: pos.t || Date.now(), lat: pos.lat, lon: pos.lon, acc: pos.acc, alt: pos.alt, heading: pos.heading ?? heading(), speed: pos.speed, note: '', extra: {}, thumb: j.thumb, w: j.w, h: j.h, src: extra.src || 'kamera' }
+  // potret peta dasar inset saat memotret ikut disimpan, jadi foto ekspor tetap punya peta walau nanti offline
+  const o = Stamp.pref
+  if (liveSnap && p.lat != null && liveSnap.base === Stamp.insetBase() && liveSnap.span >= 800 / o.insetZoom && Geo.dist(liveSnap, p) < liveSnap.span * 0.2) p.snap = { data: liveSnap.canvas.toDataURL('image/jpeg', 0.82), lat: liveSnap.lat, lon: liveSnap.lon, span: liveSnap.span, base: liveSnap.base }
   S.photos.push(p)
   p.blob = new Blob([Exif.write(j.bytes, exifTags(p))], { type: 'image/jpeg' })
   await DB.put('photos', p)
-  renderCats(); updateThumb(); renderData(); map.render()
+  renderCats(); renderData(); map.render()
   return p
+}
+// Salinan foto berinfo geotag (dengan EXIF GPS) ke Galeri HP: Pictures/ImpactGeo/<proyek>/
+let galleryQ = Promise.resolve(), galleryWarned = false
+const saveRec = p => { const { url, ...rec } = p; return DB.put('photos', rec) }
+function toGallery (p) {
+  if (!S.set.toGallery || !Exporter.Native.on) return
+  galleryQ = galleryQ.then(async () => {
+    const FS = Exporter.Native.plugin('Filesystem'); if (!FS) return
+    const d = new Date(p.epoch), name = codeOf(p) + '_' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '.jpg'
+    const data = await Exporter.b64(new Blob([await photoBytes(p, true)]))
+    const dir = Exporter.safeName(S.proj.name)
+    try { await FS.writeFile({ path: 'Pictures/ImpactGeo/' + dir + '/' + name, data, directory: 'EXTERNAL_STORAGE', recursive: true }) } catch (e) {
+      try { await FS.writeFile({ path: 'ImpactGeo/Foto/' + dir + '/' + name, data, directory: 'DOCUMENTS', recursive: true }) } catch (e2) { if (!galleryWarned) { galleryWarned = true; toast('Salinan ke Galeri HP gagal: ' + (e2.message || e2), 5000) } }
+    }
+  }).catch(e => console.warn(e))
 }
 async function snap () {
   const btn = $('shoot'); if (btn.classList.contains('busy')) return
@@ -533,10 +613,11 @@ async function snap () {
   btn.classList.add('busy')
   try {
     let src = null
-    if (imgCap) { try { src = await imgCap.takePhoto() } catch (e) { console.warn('takePhoto', e) } }
-    if (!src) { const v = $('video'), c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0); src = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95)) }
-    $('view').animate([{ opacity: 0.2 }, { opacity: 1 }], 250)
-    const p = await savePhoto(src, { ...f, heading: heading() })
+    $('frame').animate([{ opacity: 0.15 }, { opacity: 1 }], 280)
+    if (imgCap) { try { src = await imgCap.takePhoto(photoMax || undefined) } catch (e) { try { src = await imgCap.takePhoto() } catch (e2) { console.warn('takePhoto', e2) } } }
+    if (!src) { const v = $('video'), c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0); src = c }
+    const p = await savePhoto(await cropToFrame(src), { ...f, heading: heading() })
+    toGallery(p)
     toast(codeOf(p) + ' · ' + cats.cats[p.i] + ' tersimpan' + (f.acc > 15 ? ' (akurasi ±' + Math.round(f.acc) + ' m)' : ''))
     if (S.proj.fields && S.proj.fields.length) photoSheet(p, true)
   } catch (e) { errStore(e) } finally { btn.classList.remove('busy') }
@@ -576,14 +657,25 @@ async function endPlacing (ok) {
 }
 
 function photoSheet (p, afterSnap = false) {
-  const url = URL.createObjectURL(p.blob), fields = S.proj.fields || []
-  sheet(esc(cats.cats[p.i]) + ' · ' + codeOf(p), '<img class=photoBig src="' + url + '" alt="">' +
+  let url = URL.createObjectURL(p.blob), stampUrl = null; const fields = S.proj.fields || []
+  sheet(esc(cats.cats[p.i]) + ' · ' + codeOf(p), '<div class=phWrap><img class=photoBig id=phImg src="' + url + '" alt=""><button id=phToggle hidden>Foto asli</button></div>' +
     [['Koordinat', p.lat != null ? fmtCoord(p.lat, p.lon) : 'belum ada'], ['Akurasi', p.acc != null ? '±' + Math.round(p.acc) + ' m' : '—'], ['Waktu', new Date(p.epoch).toLocaleString('id-ID')], ['Sumber', p.src || 'kamera']].map(([a, b]) => '<div class=kv><span>' + a + '</span><b>' + b + '</b></div>').join('') +
     '<label>Jenis<select id=phCat>' + cats.cats.map((c, i) => '<option value="' + i + '"' + (i === p.i ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></label>' +
     fields.map((f, k) => '<label>' + esc(f.name) + (f.type === 'choice' ? '<select data-fx="' + k + '"><option value=""></option>' + (f.options || []).map(o => '<option' + ((p.extra || {})[f.name] === o ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>' : '<input data-fx="' + k + '" ' + (f.type === 'number' ? 'type=number step=any inputmode=decimal' : '') + ' value="' + esc((p.extra || {})[f.name] ?? '') + '">') + '</label>').join('') +
     '<label>Catatan<textarea id=phNote rows=2 maxlength=254>' + esc(p.note || '') + '</textarea></label><button class="wide primary" id=phSave>' + (afterSnap ? 'Simpan & lanjut memotret' : 'Simpan') + '</button>' +
-    (afterSnap ? '' : '<button class=wide id=phMap>Lihat di peta</button><button class=wide id=phShare>Bagikan foto</button><button class="wide danger" id=phDel>Hapus foto</button>'), { onClose: () => URL.revokeObjectURL(url) })
+    (afterSnap ? '' : '<button class=wide id=phMap>Lihat di peta</button><button class=wide id=phShare>Bagikan foto</button><button class="wide danger" id=phDel>Hapus foto</button>'), { onClose: () => { URL.revokeObjectURL(url); stampUrl && URL.revokeObjectURL(stampUrl) } })
+  // tampilkan foto dengan info geotag (seperti di kamera & hasil ekspor); tombol untuk melihat foto asli
+  ;(async () => {
+    try {
+      const q = { ...p, code: codeOf(p), cat: cats.cats[p.i] }; q._snapImg = await Stamp.prep(p).catch(() => null)
+      const bmp = await createImageBitmap(p.blob), c = document.createElement('canvas'); Stamp.paint(bmp, q, Stamp.pref, ctx(), c, 1600); bmp.close && bmp.close()
+      const b = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88)); if (!$('phImg')) return
+      stampUrl = URL.createObjectURL(b); $('phImg').src = stampUrl; $('phToggle').hidden = false
+      $('phToggle').onclick = () => { const s = $('phImg').src === stampUrl; $('phImg').src = s ? url : stampUrl; $('phToggle').textContent = s ? 'Dengan info geotag' : 'Foto asli' }
+    } catch (e) { console.warn(e) }
+  })()
   $('phSave').onclick = async () => {
+    if (p.i !== +$('phCat').value) codeVer++
     p.i = +$('phCat').value; p.note = $('phNote').value.trim(); p.extra = p.extra || {}
     $('sheet').querySelectorAll('[data-fx]').forEach(el => { p.extra[fields[+el.dataset.fx].name] = el.type === 'number' ? (el.value === '' ? '' : +el.value) : el.value })
     const { url: _, ...rec } = p; await DB.put('photos', rec); closeSheet(); renderCats(); renderData(); map.render(); toast('Disimpan')
@@ -591,7 +683,7 @@ function photoSheet (p, afterSnap = false) {
   if (afterSnap) return
   $('phMap').onclick = () => { if (p.lat == null) return toast('Foto belum punya lokasi'); closeSheet(); showTab('map'); S.follow = false; map.setView(p.lat, p.lon, Math.max(map.zoom, 18)) }
   $('phShare').onclick = async () => Exporter.saveFile(codeOf(p) + '.jpg', await photoBytes(p), 'image/jpeg')
-  $('phDel').onclick = async () => { if (!await ask('Hapus foto?', codeOf(p) + ' akan dihapus permanen dari HP.', 'Hapus', true)) return; await DB.del('photos', p.n); S.photos.splice(S.photos.indexOf(p), 1); renderData(); renderCats(); updateThumb(); map.render() }
+  $('phDel').onclick = async () => { if (!await ask('Hapus foto?', codeOf(p) + ' akan dihapus permanen dari HP.', 'Hapus', true)) return; await DB.del('photos', p.n); S.photos.splice(S.photos.indexOf(p), 1); codeVer++; renderData(); renderCats(); map.render() }
 }
 function setupCats () {
   sheet('Jenis tanaman', '<p class=muted>Centang jenis yang tampil di bawah kamera.</p>' + cats.cats.map((c, i) => '<label class="row line">' + esc(cats.codes[i]) + ' · ' + esc(c) + '<input class=tg type=checkbox' + (cats.enabled[i] ? ' checked' : '') + '></label>').join('') +
@@ -731,10 +823,10 @@ function renderData () {
   $('recapSub').textContent = S.proj.name + (S.proj.block ? ' · ' + S.proj.block : '')
   $('species').innerHTML = n ? cats.cats.map((c, i) => { const k = S.photos.filter(p => p.i === i).length; return k ? '<div class=species><strong>' + esc(c) + '</strong> · ' + k + ' foto<div><i style="width:' + 100 * k / n + '%"></i></div></div>' : '' }).join('') : '<small>Belum ada foto. Buka Foto Geotag untuk mulai.</small>'
   $('dashMarks').textContent = S.marks.length ? S.marks.length + ' titik · ' + [...new Set(S.marks.map(m => m.cat).filter(Boolean))].slice(0, 3).join(', ') : 'Patok, batas, sumber air…'
-  $('dashPhotos').textContent = n ? n + ' foto · ' + cats.cats.filter((c, i) => S.photos.some(p => p.i === i)).length + ' jenis' : 'Foto per jenis · koreksi jenis'
+  $('dashPhotos').textContent = n ? n + ' foto · ' + cats.cats.filter((c, i) => S.photos.some(p => p.i === i)).length + ' jenis' : 'Foto berkoordinat per jenis'
   $('rTracks').textContent = S.tracks.length + ' jalur · ' + Geo.fmtDist(tot); $('rMarks').textContent = S.marks.length + ' titik'; $('rPhotos').textContent = n + ' foto' + (S.photos.some(p => p.lat == null) ? ' · ada foto tanpa lokasi' : '')
   const has = S.tracks.some(t => t.points.length > 1) || S.marks.length || S.photos.some(p => p.lat != null)
-  document.querySelectorAll('#recap [data-ex]').forEach(b => { b.disabled = ['csv', 'pdf', 'cat'].includes(b.dataset.ex) ? !(n || (b.dataset.ex === 'csv' && S.marks.length)) : !has })
+  document.querySelectorAll('#recap [data-ex]').forEach(b => { b.disabled = ['csv', 'xlsx', 'pdf', 'cat'].includes(b.dataset.ex) ? !(n || (['csv', 'xlsx'].includes(b.dataset.ex) && S.marks.length)) : !has })
   $('tip').textContent = has ? 'Info geotag pada foto: ' + (S.set.stampOn ? 'aktif' : 'nonaktif') + ' · file tersimpan di Documents/ImpactGeo' : 'Rekam jalur, tandai titik, atau ambil foto untuk mengaktifkan ekspor.'
   $('count').textContent = n
 }
@@ -744,10 +836,18 @@ function tracksSheet () {
 function marksSheet () {
   sheet('Titik lapangan', S.marks.slice().reverse().map(m => '<div class=item data-act="markOpen" data-id="' + m.id + '"><div class=ic>⚑</div><div class=grow><b>' + esc(m.name) + '</b><small>' + esc(m.cat ? m.cat + ' · ' : '') + fmtCoord(m.lat, m.lon) + '</small></div><b>›</b></div>').join('') + '<button class="wide primary" data-act="addMark">＋ Tandai titik di posisi saya</button><p class=muted>Bisa juga: tahan lama di peta untuk menandai lokasi lain.</p>')
 }
+// Titik Foto: setiap foto = satu titik koordinat (sama dengan layer Titik_Foto di SHP/ArcGIS)
+let albumView = 'list', albumCat = -1
 function albumSheet () {
-  const groups = cats.cats.map((c, i) => S.photos.filter(p => p.i === i))
-  sheet('Album · ' + S.photos.length + ' foto', (S.photos.length ? groups.map((g, i) => g.length ? '<div class="row line"><strong>' + esc(cats.cats[i]) + ' · ' + g.length + '</strong><button data-act="zipCat" data-i="' + i + '">↓ ZIP</button></div>' : '').join('') : '<p class=muted>Belum ada foto. Pilih kode jenis lalu tekan tombol putih di kamera.</p>') +
-    '<div class=grid>' + S.photos.slice().reverse().slice(0, 300).map(p => '<div class=ph data-act="photoOpen" data-n="' + p.n + '"><img src="' + p.thumb + '" loading=lazy alt=""><span>' + codeOf(p) + (p.lat == null ? ' ⚠' : '') + '</span></div>').join('') + '</div>')
+  const all = S.photos.slice().reverse(), list = all.filter(p => albumCat < 0 || p.i === albumCat), noLoc = S.photos.filter(p => p.lat == null).length
+  const chips = '<div class=chips><button data-acat="-1" class="' + (albumCat < 0 ? 'on' : '') + '">Semua · ' + S.photos.length + '</button>' + cats.cats.map((c, i) => { const n = S.photos.filter(p => p.i === i).length; return n ? '<button data-acat="' + i + '" class="' + (albumCat === i ? 'on' : '') + '">' + esc(c) + ' · ' + n + '</button>' : '' }).join('') + '</div>'
+  const item = p => '<div class=pitem data-act="photoOpen" data-n="' + p.n + '"><img src="' + p.thumb + '" loading=lazy alt=""><div class=grow><b>' + codeOf(p) + ' · ' + esc(cats.cats[p.i]) + '</b><small>' + (p.lat != null ? fmtCoord(p.lat, p.lon) + (p.acc != null ? ' · ±' + Math.round(p.acc) + ' m' : '') : '<span class=warn>⚠ belum ada koordinat</span>') + '</small><small>' + new Date(p.epoch).toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + (p.note ? ' · ' + esc(p.note.slice(0, 40)) : '') + '</small></div>' + (p.lat != null ? '<button class=go data-act="photoMap" data-n="' + p.n + '" aria-label="Lihat di peta">⌖</button>' : '') + '</div>'
+  sheet('Titik Foto · ' + S.photos.length, S.photos.length ? chips +
+    '<div class=row style="margin:4px 0 8px"><small class=muted>' + (noLoc ? noLoc + ' foto tanpa koordinat (tidak ikut SHP)' : 'Semua foto punya koordinat') + '</small><span><button class=link data-act="albumView">' + (albumView === 'list' ? 'Kisi' : 'Daftar') + '</button></span></div>' +
+    (albumView === 'list' ? list.slice(0, 400).map(item).join('') : '<div class=grid>' + list.slice(0, 400).map(p => '<div class=ph data-act="photoOpen" data-n="' + p.n + '"><img src="' + p.thumb + '" loading=lazy alt=""><span>' + codeOf(p) + (p.lat == null ? ' ⚠' : '') + '</span></div>').join('') + '</div>') +
+    '<button class="wide primary" data-act="photosOnMap">Lihat semua titik foto di peta</button>' + (albumCat >= 0 ? '<button class=wide data-act="zipCat" data-i="' + albumCat + '">↓ ZIP ' + esc(cats.cats[albumCat]) + ' (SHP + foto)</button>' : '')
+    : '<p class=muted>Belum ada foto. Buka tab Geotag, pilih jenis, lalu tekan tombol putih.</p>')
+  $('sheet').querySelectorAll('[data-acat]').forEach(b => { b.onclick = () => { albumCat = +b.dataset.acat; albumSheet() } })
 }
 function trackSheet (t) {
   sheet(esc(t.name), [['Panjang', Geo.fmtDist(trackLen(t))], ['Durasi aktif', Geo.fmtDur(activeMs(t))], ['Titik GPS', t.points.length], ['Mulai', t.points[0] ? new Date(t.points[0].t).toLocaleString('id-ID') : '—'], ['Selesai', t.points.length ? new Date(t.points.at(-1).t).toLocaleString('id-ID') : '—']].map(([a, b]) => '<div class=kv><span>' + a + '</span><b>' + b + '</b></div>').join('') +
@@ -799,10 +899,10 @@ function settingsSheet () {
     '<label class="row line">Format koordinat<select id=sFmt><option value=dd>Desimal</option><option value=dms>Derajat-menit-detik</option><option value=utm>UTM</option></select></label>' +
     '<label class="row line">Batas akurasi tracking<select id=sAcc><option value=20>20 m</option><option value=30>30 m</option><option value=50>50 m</option><option value=100>100 m</option></select></label>' +
     '<label class="row line">Jarak minimal antar titik jalur<select id=sDist><option value=1>1 m</option><option value=3>3 m</option><option value=5>5 m</option><option value=10>10 m</option></select></label>' +
-    '<label class="row line">Huruf besar<input type=checkbox id=sBig' + (s.big ? ' checked' : '') + '></label><label class="row line">Pasang info geotag pada foto ekspor<input type=checkbox id=sStamp' + (s.stampOn ? ' checked' : '') + '></label>' +
+    '<label class="row line">Huruf besar<input type=checkbox id=sBig' + (s.big ? ' checked' : '') + '></label><label class="row line">Pasang info geotag pada foto ekspor<input type=checkbox id=sStamp' + (s.stampOn ? ' checked' : '') + '></label><label class="row line">Simpan salinan foto ke Galeri HP<input type=checkbox id=sGal' + (s.toGallery ? ' checked' : '') + '></label>' +
     '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.1</p>')
   $('sFmt').value = s.coordFmt; $('sAcc').value = s.accLimit; $('sDist').value = s.minDist
-  $('sSave').onclick = () => { s.staff = $('sStaff').value.trim(); s.coordFmt = $('sFmt').value; s.accLimit = +$('sAcc').value; s.minDist = +$('sDist').value; s.big = $('sBig').checked; s.stampOn = $('sStamp').checked; saveSet(); closeSheet(); renderPanel(); renderData(); toast('Pengaturan disimpan') }
+  $('sSave').onclick = () => { s.staff = $('sStaff').value.trim(); s.coordFmt = $('sFmt').value; s.accLimit = +$('sAcc').value; s.minDist = +$('sDist').value; s.big = $('sBig').checked; s.stampOn = $('sStamp').checked; s.toGallery = $('sGal').checked; saveSet(); closeSheet(); renderPanel(); renderData(); toast('Pengaturan disimpan') }
   $('sStampCfg').onclick = () => geotagSettings(); $('sCats').onclick = setupCats; $('sHelp').onclick = helpSheet
 }
 function helpSheet () {
@@ -818,13 +918,17 @@ function exportData (sel = {}) {
   return { c, photos, marks, tracks, title: c.project + (c.block ? ' ' + c.block : ''), rowsPhoto: photos.map(p => Exporter.photoRow(p, c)), rowsMark: marks.map(m => Exporter.markRow(m, c)) }
 }
 const fname = ext => Exporter.safeName(S.proj.name + (S.proj.block ? '_' + S.proj.block : '')) + '_' + new Date().toISOString().slice(0, 10) + ext
-async function photoBytes (p) { // JPEG ber-EXIF, berstempel bila diaktifkan
+async function photoBytes (p, stamp = S.set.stampOn) { // JPEG ber-EXIF GPS, dengan info geotag bila diaktifkan
   const q = { ...p, code: p.code || codeOf(p), cat: p.cat || cats.cats[p.i] }
   let bytes = new Uint8Array(await p.blob.arrayBuffer())
-  if (S.set.stampOn) {
+  if (stamp) {
+    const orig = S.photos.find(x => x.n === p.n) || p
+    const sn = await Stamp.prep(orig).catch(() => null); if (sn && sn.fresh && orig.n) saveRec(orig).catch(() => {})
+    q._snapImg = sn
     const bmp = await createImageBitmap(p.blob), c = document.createElement('canvas')
     Stamp.paint(bmp, q, Stamp.pref, ctx(), c); bmp.close && bmp.close()
     bytes = new Uint8Array(await (await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9))).arrayBuffer())
+    c.width = c.height = 0
   }
   return Exif.write(bytes, exifTags(q))
 }
@@ -866,18 +970,20 @@ function exportMenu () {
   const E = exportData(), none = !E.photos.length && !E.marks.length && !E.tracks.length
   const noLoc = S.photos.filter(p => p.lat == null).length
   sheet('Ekspor · ' + esc(S.proj.name), (none ? '<p class=muted>Belum ada data untuk diekspor.</p>' : '<p class=muted>' + E.tracks.length + ' jalur · ' + E.marks.length + ' titik · ' + E.photos.length + ' foto' + (noLoc ? ' (' + noLoc + ' foto tanpa lokasi tidak ikut)' : '') + '</p>') +
-    '<div class=opts><button data-ex=pkg' + (none ? ' disabled' : '') + '>Paket lengkap (ZIP)<small>SHP + KMZ + GPX + GeoJSON + CSV + foto</small></button><button data-ex=shp' + (none ? ' disabled' : '') + '>Shapefile (ZIP)<small>QGIS / ArcGIS, + folder foto</small></button><button data-ex=kmz' + (none ? ' disabled' : '') + '>KMZ<small>Google Earth, foto di popup</small></button><button data-ex=gpx' + (none ? ' disabled' : '') + '>GPX<small>GPS / Avenza</small></button><button data-ex=json' + (none ? ' disabled' : '') + '>GeoJSON</button><button data-ex=csv' + (E.photos.length || E.marks.length ? '' : ' disabled') + '>CSV<small>tabel titik foto & titik lapangan</small></button><button data-ex=pdf' + (E.photos.length ? '' : ' disabled') + '>Laporan PDF foto</button><button data-ex=cat' + (E.photos.length ? '' : ' disabled') + '>ZIP foto per jenis</button></div>' +
+    '<div class=opts><button data-ex=pkg' + (none ? ' disabled' : '') + '>Paket lengkap (ZIP)<small>SHP + KMZ + Excel + GPX + GeoJSON + CSV + foto</small></button><button data-ex=shp' + (none ? ' disabled' : '') + '>Shapefile (ZIP)<small>QGIS / ArcGIS, + folder foto</small></button><button data-ex=kmz' + (none ? ' disabled' : '') + '>KMZ<small>Google Earth, foto di popup</small></button><button data-ex=gpx' + (none ? ' disabled' : '') + '>GPX<small>GPS / Avenza</small></button><button data-ex=json' + (none ? ' disabled' : '') + '>GeoJSON</button><button data-ex=xlsx' + (E.photos.length || E.marks.length ? '' : ' disabled') + '>Excel (XLSX)<small>tabel atribut titik foto, titik lapangan, jalur</small></button><button data-ex=csv' + (E.photos.length || E.marks.length ? '' : ' disabled') + '>CSV<small>tabel titik foto & titik lapangan</small></button><button data-ex=pdf' + (E.photos.length ? '' : ' disabled') + '>Laporan PDF foto</button><button data-ex=cat' + (E.photos.length ? '' : ' disabled') + '>ZIP foto per jenis</button></div>' +
     '<p class=muted>Info geotag pada foto: ' + (S.set.stampOn ? 'aktif' : 'nonaktif') + ' (ubah di Pengaturan).</p>')
   $('sheet').querySelectorAll('[data-ex]').forEach(b => { b.onclick = () => doExport(b.dataset.ex) })
 }
 function zipCategory (i) {
   return busy('ZIP ' + cats.cats[i], async prog => { const F = exportData({ cat: i }), z = Exporter.zipStream(); const shp = Exporter.shapefiles({ tracks: [], photos: F.photos, marks: [], ctx: F.c }); for (const [k, v] of Object.entries(shp)) z.add(k, v); z.add('rekap.csv', Exporter.csv(F.rowsPhoto)); await addPhotos(z, F.photos, prog); await Exporter.saveFile(fname('_' + Exporter.safeName(cats.cats[i]) + '.zip'), await z.end(), 'application/zip') })
 }
+const xlsxSheets = E => [{ name: 'Titik_Foto', rows: E.rowsPhoto }, { name: 'Titik_Lapangan', rows: E.rowsMark }, { name: 'Jalur_Tracking', rows: E.tracks.map(t => Exporter.trackRow(t)) }]
 async function doExport (kind) {
   const E = exportData()
   if (kind === 'cat') { sheet('ZIP foto per jenis', '<div class=opts>' + cats.cats.map((c, i) => { const n = S.photos.filter(p => p.i === i && p.lat != null).length; return n ? '<button data-ci="' + i + '">' + esc(c) + '<small>' + n + ' foto</small></button>' : '' }).join('') + '</div>'); $('sheet').querySelectorAll('[data-ci]').forEach(b => { b.onclick = () => zipCategory(+b.dataset.ci) }); return }
   if (kind === 'gpx') return busy('GPX', () => Exporter.saveFile(fname('.gpx'), Exporter.buildGPX({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks }), 'application/gpx+xml'))
   if (kind === 'json') return busy('GeoJSON', () => Exporter.saveFile(fname('.geojson'), Exporter.buildGeoJSON({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark }), 'application/geo+json'))
+  if (kind === 'xlsx') return busy('Excel', async () => Exporter.saveFile(fname('_Tabel.xlsx'), await Exporter.xlsx(xlsxSheets(E)), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
   if (kind === 'csv') return busy('CSV', async () => { if (E.rowsPhoto.length) await Exporter.saveFile(fname('_Titik_Foto.csv'), Exporter.csv(E.rowsPhoto), 'text/csv', { share: !E.rowsMark.length }); if (E.rowsMark.length) await Exporter.saveFile(fname('_Titik_Lapangan.csv'), Exporter.csv(E.rowsMark), 'text/csv') })
   if (kind === 'pdf') return busy('Laporan PDF', async prog => Exporter.saveFile(fname('_Laporan_Foto.pdf'), await reportPDF(E, prog), 'application/pdf'))
   if (kind === 'kmz') return busy('KMZ', async prog => { const z = await kmz(E, prog); await Exporter.saveFile(fname('.kmz'), await z.end(), 'application/vnd.google-earth.kmz') })
@@ -889,6 +995,7 @@ async function doExport (kind) {
       z.add(Exporter.safeName(E.title) + '.gpx', Exporter.buildGPX({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks }))
       z.add(Exporter.safeName(E.title) + '.geojson', Exporter.buildGeoJSON({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark }))
       if (E.rowsPhoto.length) z.add('Titik_Foto.csv', Exporter.csv(E.rowsPhoto)); if (E.rowsMark.length) z.add('Titik_Lapangan.csv', Exporter.csv(E.rowsMark))
+      if (E.rowsPhoto.length || E.rowsMark.length) z.add(Exporter.safeName(E.title) + '_Tabel.xlsx', new Uint8Array(await (await Exporter.xlsx(xlsxSheets(E))).arrayBuffer()), true)
       z.add(Exporter.safeName(E.title) + '.kml', Exporter.buildKML({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark, withImages: true }))
     }
     await addPhotos(z, E.photos, prog)
@@ -946,6 +1053,9 @@ const A = {
   recFinish () { const t = S.rec; sheet('Selesaikan jalur?', '<div class=kv><span>Panjang</span><b>' + Geo.fmtDist(t.distance) + '</b></div><div class=kv><span>Durasi aktif</span><b>' + Geo.fmtDur(activeMs(t)) + '</b></div><div class=kv><span>Titik GPS</span><b>' + t.points.length + '</b></div><button class="wide primary" id=rFin>■ Selesai & simpan</button><button class=wide data-act="closeSheet">Kembali</button>'); $('rFin').onclick = () => { closeSheet(); recFinish() } },
   collapse () { setMini(!$('panel').classList.contains('mini')) },
   album: () => albumSheet(), marksSheet, tracksSheet,
+  albumView () { albumView = albumView === 'list' ? 'grid' : 'list'; albumSheet() },
+  photoMap (b, e) { e.stopPropagation(); const p = S.photos.find(x => x.n === +b.dataset.n); if (!p) return; closeSheet(); showTab('map'); S.follow = false; $('followBtn').classList.remove('on'); map.setView(p.lat, p.lon, Math.max(map.zoom, 18)) },
+  photosOnMap () { const pts = S.photos.filter(p => p.lat != null); if (!pts.length) return toast('Belum ada foto berkoordinat'); closeSheet(); showTab('map'); S.follow = false; $('followBtn').classList.remove('on'); const sh = show(); if (!sh.photos) { sh.photos = true; Prefs.set('show', sh) } map.fitBounds(pts) },
   zipCat: b => zipCategory(+b.dataset.i),
   stampCfg: () => geotagSettings(),
   help: () => helpSheet(),
@@ -957,7 +1067,9 @@ const A = {
   openCamera, closeCamera, snap,
   camRetry () { stopCamera(); startCamera() },
   flip () { facing = facing === 'environment' ? 'user' : 'environment'; stopCamera(); startCamera() },
-  torch () { if (!stream) return; torchOn = !torchOn; stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: torchOn }] }).catch(() => toast('Senter tidak didukung')); $('torchBtn').textContent = torchOn ? 'Senter ✓' : 'Senter' },
+  torch () { if (!stream) return; torchOn = !torchOn; stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: torchOn }] }).catch(() => toast('Senter tidak didukung')); $('torchBtn').classList.toggle('on', torchOn) },
+  camRatio () { S.set.camRatio = S.set.camRatio === '16:9' ? '4:3' : '16:9'; saveSet(); stopCamera(); layoutCam(); startCamera(); toast('Rasio foto ' + S.set.camRatio) },
+  camGrid (b) { const g = $('grid'); g.hidden = !g.hidden; b.classList.toggle('on', !g.hidden) },
   gallery: () => $('galleryFile').click(),
   chooseCat (b) { cats.active = +b.dataset.i; saveCats(); renderCats() },
   setupCats,
@@ -972,7 +1084,7 @@ const A = {
   exportMenu, backupMenu,
   trackSheet: b => trackSheet(S.tracks.find(t => t.id === +b.dataset.id)),
   markOpen: b => markSheet(S.marks.find(m => m.id === +b.dataset.id)),
-  photoOpen: b => photoSheet(S.photos.find(p => p.n === +b.dataset.n))
+  photoOpen: (b, e) => { if (e.target.closest('.go')) return; photoSheet(S.photos.find(p => p.n === +b.dataset.n)) }
 }
 
 // ================= Mulai =================

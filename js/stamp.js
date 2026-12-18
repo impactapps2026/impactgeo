@@ -7,9 +7,11 @@ const BASE = {
   fmt: 'dd', dateFmt: 'long', zone: '8',
   font: 'sans', size: 3.6, bold: false, color: '#ffffff', outline: true,
   bg: 'none', bgColor: '#101326', bgAlpha: 60,
-  pos: 'bl', compass: false, inset: false, insetZoom: 3, logo: false, logoData: '', elPos: 'tr', elSize: 20
+  pos: 'bl', compass: true, inset: true, insetZoom: 3, insetBase: 'auto', logo: false, logoData: '', elPos: 'tr', elSize: 22
 }
 let pref = { ...BASE, ...Prefs.get('stamp4', {}) }
+// 3.2: kompas & peta inset aktif secara bawaan (sebelumnya mati sehingga tidak muncul)
+if (!pref.v32) { pref.compass = true; pref.inset = true; pref.insetBase = pref.insetBase || 'auto'; pref.v32 = 1; Prefs.set('stamp4', pref) }
 let logoImg = new Image(); if (pref.logoData) logoImg.src = pref.logoData
 const FONTS = { sans: 'Roboto, Arial, sans-serif', cond: '"Roboto Condensed", "Arial Narrow", sans-serif', serif: 'Georgia, "Times New Roman", serif', mono: '"Roboto Mono", Consolas, monospace' }
 const pad = n => String(n).padStart(2, '0')
@@ -78,30 +80,101 @@ function drawCompass (g, x, y, s, hd) {
   for (const [t, tx, ty] of [['U', 60, 13], ['T', 110, 64], ['S', 60, 115], ['B', 10, 64]]) { g.lineWidth = 3; g.strokeStyle = '#fff'; g.strokeText(t, tx, ty); g.fillStyle = '#141414'; g.fillText(t, tx, ty) }
   g.restore()
 }
-function drawInset (g, x, y, s, p, zoom) {
+// ---------- peta dasar untuk peta inset (OSM / satelit), dari internet atau tile offline ----------
+const tileMem = new Map()
+const S0 = () => typeof S !== 'undefined' ? S : null
+const pdfOn = () => { const s = S0(); return !!(s && s.pdfLayer && s.pdfLayer.geo) }
+function tileBase () { const b = typeof map !== 'undefined' && map ? (S0() && S0().baseBeforePdf) || map.base : 'osm'; return b === 'sat' || b === 'hyb' ? 'sat' : 'osm' }
+function insetBase (o = pref) {
+  if (o.insetBase === 'pdf') return pdfOn() ? 'pdf' : tileBase()
+  if (o.insetBase && o.insetBase !== 'auto') return o.insetBase
+  return pdfOn() ? 'pdf' : tileBase() // ikuti yang tampil di peta
+}
+async function tileImg (L, z, x, y) {
+  const k = L.id + '/' + z + '/' + x + '/' + y
+  if (tileMem.has(k)) return tileMem.get(k)
+  const p = (async () => {
+    let blob = null
+    try {
+      const ac = new AbortController(), to = setTimeout(() => ac.abort(), 6000)
+      const r = await fetch(L.url.replace('{s}', 'a').replace('{z}', z).replace('{x}', x).replace('{y}', y), { mode: 'cors', signal: ac.signal }); clearTimeout(to)
+      if (r.ok) blob = await r.blob()
+    } catch {}
+    if (!blob && typeof DB !== 'undefined') { const rec = await DB.get('tiles', k).catch(() => null); if (rec) blob = rec.blob }
+    return blob ? createImageBitmap(blob).catch(() => null) : null
+  })()
+  tileMem.set(k, p); if (tileMem.size > 80) tileMem.delete(tileMem.keys().next().value)
+  const img = await p; if (!img) tileMem.delete(k)
+  return img
+}
+// Potret peta di sekitar (lat, lon) selebar spanM meter → kanvas px×px; null bila tidak ada tile sama sekali
+async function mapSnap (lat, lon, spanM, base, px = 512) {
+  const B = window.BASEMAPS && BASEMAPS[base === 'pdf' ? tileBase() : base]; if (!B || !B.layers.length) return null
+  const L = B.layers[0], cos = Math.cos(lat * Math.PI / 180), mpp = spanM / px
+  const z = Math.max(2, Math.min(L.native || L.max, Math.round(Math.log2(156543.03392 * cos / mpp))))
+  const f = (156543.03392 * cos / Math.pow(2, z)) / mpp, n = Math.pow(2, z), P = Merc.project(lat, lon), wx = P.x * n * 256, wy = P.y * n * 256, half = px / 2 / f
+  const c = document.createElement('canvas'); c.width = c.height = px
+  const g = c.getContext('2d'); g.fillStyle = '#e9ecef'; g.fillRect(0, 0, px, px)
+  const jobs = []
+  for (let ty = Math.max(0, Math.floor((wy - half) / 256)); ty <= Math.min(n - 1, Math.floor((wy + half) / 256)); ty++) {
+    for (let tx = Math.floor((wx - half) / 256); tx <= Math.floor((wx + half) / 256); tx++) {
+      jobs.push(tileImg(L, z, ((tx % n) + n) % n, ty).then(img => { if (img) { g.drawImage(img, (tx * 256 - wx) * f + px / 2, (ty * 256 - wy) * f + px / 2, 256 * f + 0.5, 256 * f + 0.5); return 1 } return 0 }))
+    }
+  }
+  let got = (await Promise.all(jobs)).reduce((a, b) => a + b, 0)
+  if (base === 'pdf' && pdfOn()) { // peta PDF (GeoPDF/terikat) di atas peta dasar
+    const Lp = S0().pdfLayer, sc = px / (spanM / (40075016.686 * cos)) // piksel per satuan merkator
+    await Lp.ready.catch(() => {})
+    for (const R of Lp.rasters()) {
+      const [a, b, cc, d, e, f2] = R.matrix
+      g.save(); g.setTransform(a * sc, b * sc, cc * sc, d * sc, (e - P.x) * sc + px / 2, (f2 - P.y) * sc + px / 2); g.drawImage(R.canvas, 0, 0); g.restore(); got++
+    }
+  }
+  return got ? { canvas: c, lat, lon, span: spanM, base } : null
+}
+// Siapkan peta dasar inset untuk foto p (dari potret yang disimpan saat memotret, atau diambil sekarang)
+async function prep (p, o = pref) {
+  if (!o.inset || p.lat == null || insetBase(o) === 'none') return null
+  const span = 800 / o.insetZoom
+  if (p.snap && p.snap.data && p.snap.base === insetBase(o) && p.snap.span >= span * 0.99) {
+    try { const im = new Image(); im.src = p.snap.data; await im.decode(); return { img: im, lat: p.snap.lat, lon: p.snap.lon, span: p.snap.span } } catch {}
+  }
+  const s = await mapSnap(p.lat, p.lon, span * 1.5, insetBase(o))
+  if (!s) return null
+  p.snap = { data: s.canvas.toDataURL('image/jpeg', 0.82), lat: s.lat, lon: s.lon, span: s.span, base: s.base }
+  return { img: s.canvas, lat: s.lat, lon: s.lon, span: s.span, fresh: true }
+}
+
+function drawInset (g, x, y, s, p, zoom, snap) {
   g.save(); g.beginPath(); g.roundRect(x, y, s, s, s * 0.08); g.clip()
   g.fillStyle = '#eef3e6'; g.fillRect(x, y, s, s)
   const span = 800 / zoom, k = s / span, cos = Math.cos(p.lat * Math.PI / 180)
   const X = q => x + s / 2 + (q.lon - p.lon) * 111320 * cos * k, Y = q => y + s / 2 - (q.lat - p.lat) * 110540 * k
-  g.strokeStyle = '#d5ddc9'; g.lineWidth = Math.max(1, s * 0.004); for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(x + i * s / 4, y); g.lineTo(x + i * s / 4, y + s); g.moveTo(x, y + i * s / 4); g.lineTo(x + s, y + i * s / 4); g.stroke() }
+  if (snap && snap.img) { const sz = snap.span * k; g.drawImage(snap.img, X(snap) - sz / 2, Y(snap) - sz / 2, sz, sz) } else { g.strokeStyle = '#d5ddc9'; g.lineWidth = Math.max(1, s * 0.004); for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(x + i * s / 4, y); g.lineTo(x + i * s / 4, y + s); g.moveTo(x, y + i * s / 4); g.lineTo(x + s, y + i * s / 4); g.stroke() } }
   const S_ = typeof S !== 'undefined' ? S : null
   if (S_) {
     g.lineJoin = g.lineCap = 'round'
-    for (const t of S_.tracks || []) { if (t.points.length < 2) continue; for (const [c, w] of [['#fff', s * 0.028], ['#6a3fd8', s * 0.014]]) { g.strokeStyle = c; g.lineWidth = w; g.beginPath(); t.points.forEach((q, i) => (i && !q.seg ? g.lineTo : g.moveTo).call(g, X(q), Y(q))); g.stroke() } }
-    for (const m of S_.marks || []) { g.fillStyle = '#6a3fd8'; g.beginPath(); g.arc(X(m), Y(m), s * 0.02, 0, 7); g.fill() }
+    for (const t of S_.tracks || []) { if (t.points.length < 2) continue; const path = new Path2D(); t.points.forEach((q, i) => i && !q.seg ? path.lineTo(X(q), Y(q)) : path.moveTo(X(q), Y(q))); for (const [c, w] of [['#fff', s * 0.028], ['#6a3fd8', s * 0.014]]) { g.strokeStyle = c; g.lineWidth = w; g.stroke(path) } }
+    for (const m of S_.marks || []) { g.fillStyle = '#6a3fd8'; g.strokeStyle = '#fff'; g.lineWidth = s * 0.006; g.beginPath(); g.arc(X(m), Y(m), s * 0.02, 0, 7); g.fill(); g.stroke() }
   }
+  // posisi foto + arah kamera
+  if (p.heading != null) { g.save(); g.translate(x + s / 2, y + s / 2); g.rotate(p.heading * Math.PI / 180); const gr = g.createLinearGradient(0, 0, 0, -s * 0.22); gr.addColorStop(0, 'rgba(229,57,53,.75)'); gr.addColorStop(1, 'rgba(229,57,53,0)'); g.fillStyle = gr; g.beginPath(); g.moveTo(0, 0); g.lineTo(-s * 0.09, -s * 0.21); g.quadraticCurveTo(0, -s * 0.25, s * 0.09, -s * 0.21); g.closePath(); g.fill(); g.restore() }
   g.fillStyle = '#e53935'; g.strokeStyle = '#fff'; g.lineWidth = s * 0.012; g.beginPath(); g.arc(x + s / 2, y + s / 2, s * 0.04, 0, 7); g.fill(); g.stroke()
-  const bar = 100 * k
-  g.fillStyle = '#20223a'; g.font = 'bold ' + (s * 0.075) + 'px Roboto, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic'
-  g.fillText('U ↑', x + s * 0.05, y + s * 0.11); g.fillText('100 m', x + s * 0.05, y + s * 0.88); g.fillRect(x + s * 0.05, y + s * 0.91, Math.min(bar, s * 0.9), s * 0.018)
-  g.restore(); g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = Math.max(1, s * 0.006); g.beginPath(); g.roundRect(x, y, s, s, s * 0.08); g.stroke()
+  const bar = Math.min(100 * k, s * 0.9), fs = s * 0.075
+  g.font = 'bold ' + fs + 'px Roboto, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.lineJoin = 'round'
+  const label = (t, tx, ty) => { g.lineWidth = fs * 0.28; g.strokeStyle = 'rgba(255,255,255,.95)'; g.strokeText(t, tx, ty); g.fillStyle = '#20223a'; g.fillText(t, tx, ty) }
+  label('U ↑', x + s * 0.05, y + s * 0.11); label('100 m', x + s * 0.05, y + s * 0.88)
+  g.fillStyle = '#fff'; g.fillRect(x + s * 0.05 - 1, y + s * 0.91 - 1, bar + 2, s * 0.018 + 2); g.fillStyle = '#20223a'; g.fillRect(x + s * 0.05, y + s * 0.91, bar, s * 0.018)
+  g.restore(); g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = Math.max(1.5, s * 0.01); g.beginPath(); g.roundRect(x, y, s, s, s * 0.08); g.stroke()
 }
 
 // gambar foto + info geotag ke kanvas (lebar maks 4000 px)
-function paint (img, p, o, ctx, canvas, maxW = 4000) {
-  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, sc = Math.min(1, maxW / Math.max(iw, ih))
-  const W = Math.round(iw * sc), H = Math.round(ih * sc); canvas.width = W; canvas.height = H
-  const g = canvas.getContext('2d'); g.drawImage(img, 0, 0, W, H)
+// img = null → hanya lapisan info geotag (transparan) seukuran size {w,h}, untuk tampilan langsung di kamera
+function paint (img, p, o, ctx, canvas, maxW = 4000, size) {
+  let W, H
+  if (img) { const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, sc = Math.min(1, maxW / Math.max(iw, ih)); W = Math.round(iw * sc); H = Math.round(ih * sc) } else { W = Math.round(size.w); H = Math.round(size.h) }
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H }
+  const g = canvas.getContext('2d'); g.clearRect(0, 0, W, H); if (img) g.drawImage(img, 0, 0, W, H)
   const short = Math.min(W, H), m = Math.round(short * 0.03)
   // elemen
   const els = [o.compass ? 'compass' : '', o.inset && p.lat != null ? 'inset' : '', o.logo && logoImg.naturalWidth ? 'logo' : ''].filter(Boolean)
@@ -110,7 +183,7 @@ function paint (img, p, o, ctx, canvas, maxW = 4000) {
   const ey = o.elPos[0] === 't' ? m : H - m - es
   for (const k of els) {
     if (k === 'compass') drawCompass(g, ex, ey, es, p.heading)
-    if (k === 'inset') drawInset(g, ex, ey, es, p, o.insetZoom)
+    if (k === 'inset') drawInset(g, ex, ey, es, p, o.insetZoom, p._snapImg)
     if (k === 'logo') { const z = es / Math.max(logoImg.naturalWidth, logoImg.naturalHeight); g.drawImage(logoImg, ex + (es - logoImg.naturalWidth * z) / 2, ey + (es - logoImg.naturalHeight * z) / 2, logoImg.naturalWidth * z, logoImg.naturalHeight * z) }
     ex += (o.elPos[1] === 'r' ? -1 : 1) * (es + gap)
   }
@@ -154,22 +227,24 @@ function settings (onSave, sample) {
     grp('Format koordinat & waktu', sel('fmt', 'Koordinat', { dd: 'Desimal (DD) · -1.388080', dms: 'Derajat-menit-detik (DMS)', ddm: 'Derajat-menit desimal (DDM)', utm: 'UTM', dd_utm: 'Desimal + UTM', dms_utm: 'DMS + UTM' }) + sel('dateFmt', 'Tanggal', { long: '17 Desember 2026', short: '17/12/2026', iso: '2026-12-17' }) + sel('zone', 'Zona waktu', { 7: 'WIB', 8: 'WITA', 9: 'WIT', 0: 'UTC' })) +
     grp('Huruf', sel('font', 'Jenis huruf', { sans: 'Sans (Roboto)', cond: 'Sans rapat', serif: 'Serif', mono: 'Monospace' }) + rng('size', 'Ukuran huruf', 2, 6.5, 0.1) + sw('bold', 'Semua tebal') + '<label class="row line">Warna huruf<input type=color data-k="color"></label>' + sw('outline', 'Garis tepi huruf')) +
     grp('Latar belakang & posisi', sel('bg', 'Latar', { none: 'Tanpa latar', shadow: 'Bayangan lembut', box: 'Kotak' }) + '<label class="row line">Warna kotak<input type=color data-k="bgColor"></label>' + rng('bgAlpha', 'Kepekatan kotak', 10, 100, 5) + sel('pos', 'Posisi teks', { bl: 'Kiri bawah', bc: 'Tengah bawah', br: 'Kanan bawah', tl: 'Kiri atas', tr: 'Kanan atas' })) +
-    grp('Kompas, peta inset & logo', sw('compass', 'Kompas (U, T, S, B)') + sw('inset', 'Peta inset (jalur & posisi)') + rng('insetZoom', 'Perbesaran peta inset', 1, 8, 0.5) + sw('logo', 'Logo instansi') + '<label>Unggah logo (PNG/JPG)<input type=file id=gtLogo accept="image/png,image/jpeg"></label>' + sel('elPos', 'Posisi elemen', { tr: 'Kanan atas', tl: 'Kiri atas', br: 'Kanan bawah', bl: 'Kiri bawah' }) + rng('elSize', 'Ukuran elemen', 12, 32, 1)) +
-    '<button class="wide primary" id=gtSave>Simpan pengaturan</button><button class=wide id=gtReset>Kembalikan bawaan (teks saja)</button><p class=muted>Info geotag dipasang pada foto saat diekspor. Foto asli tetap tersimpan, dan koordinat selalu tertulis di data EXIF.</p>')
-  const ctrls = [...$('sheet').querySelectorAll('[data-k]')]
+    grp('Kompas, peta inset & logo', sw('compass', 'Kompas (U, T, S, B)') + sw('inset', 'Peta inset (peta dasar, jalur & posisi)') + sel('insetBase', 'Peta dasar inset', { auto: 'Ikuti peta (PDF / OSM / Satelit)', pdf: 'Peta PDF yang sedang dibuka', osm: 'OpenStreetMap', sat: 'Satelit', none: 'Tanpa peta dasar (garis saja)' }) + rng('insetZoom', 'Perbesaran peta inset', 1, 8, 0.5) + sw('logo', 'Logo instansi') + '<label>Unggah logo (PNG/JPG)<input type=file id=gtLogo accept="image/png,image/jpeg"></label>' + sel('elPos', 'Posisi elemen', { tr: 'Kanan atas', tl: 'Kiri atas', br: 'Kanan bawah', bl: 'Kiri bawah' }) + rng('elSize', 'Ukuran elemen', 12, 32, 1)) +
+    '<button class="wide primary" id=gtSave>Simpan pengaturan</button><button class=wide id=gtReset>Kembalikan bawaan</button><p class=muted>Tampilan ini sama dengan yang terlihat di kamera dan yang terpasang pada foto (salinan di Galeri HP dan foto ekspor). Foto asli tetap tersimpan, dan koordinat selalu tertulis di data EXIF.</p>')
+  const ctrls = [...$('sheet').querySelectorAll('[data-k]')]; let prevTok = 0
   const paintPrev = () => {
     const c = $('gtPrev'); if (!c) return
     const o = { ...d }; const s = sample(); if (!s || !s.img) return
-    const prevLogo = logoImg; logoImg = logo; paint(s.img, s.p, o, s.ctx, c, 1200); logoImg = prevLogo
+    const draw = snap => { const prevLogo = logoImg; logoImg = logo; paint(s.img, { ...s.p, _snapImg: snap }, o, s.ctx, c, 1200); logoImg = prevLogo }
+    draw(null)
+    if (o.inset) { const tok = ++prevTok; prep({ ...s.p }, o).then(sn => { if (tok === prevTok && sn) draw(sn) }) }
   }
   const sync = () => { ctrls.forEach(e => { if (e.type === 'checkbox') e.checked = !!d[e.dataset.k]; else e.value = d[e.dataset.k]; const v = $('v_' + e.dataset.k); if (v) v.textContent = e.value }); paintPrev() }
   $('sheet').oninput = e => { const k = e.target.dataset && e.target.dataset.k; if (!k) return; d[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.type === 'range' ? +e.target.value : e.target.value; const v = $('v_' + k); if (v) v.textContent = e.target.value; paintPrev() }
-  $('sheet').querySelectorAll('[data-pre]').forEach(b => { b.onclick = () => { d = { ...BASE, logoData: d.logoData, free: d.free, ...PRESETS[b.dataset.pre] }; sync() } })
+  $('sheet').querySelectorAll('[data-pre]').forEach(b => { b.onclick = () => { d = { ...BASE, v32: 1, logoData: d.logoData, free: d.free, ...PRESETS[b.dataset.pre] }; sync() } })
   $('gtLogo').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const bm = await createImageBitmap(f), c = document.createElement('canvas'), z = Math.min(1, 400 / Math.max(bm.width, bm.height)); c.width = bm.width * z; c.height = bm.height * z; c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height); d.logoData = c.toDataURL('image/png'); logo = new Image(); logo.src = d.logoData; await logo.decode(); d.logo = true; sync() } catch { toast('Logo tidak dapat dibaca') } }
   $('gtSave').onclick = () => { pref = d; logoImg = logo; Prefs.set('stamp4', pref); closeSheet(); toast('Pengaturan geotag disimpan'); onSave && onSave() }
-  $('gtReset').onclick = () => { d = { ...BASE, logoData: d.logoData }; sync() }
+  $('gtReset').onclick = () => { d = { ...BASE, v32: 1, logoData: d.logoData }; sync() }
   sync()
 }
 
-window.Stamp = { paint, lines, settings, roseSVG, get pref () { return pref } }
+window.Stamp = { paint, lines, settings, roseSVG, mapSnap, prep, insetBase, get pref () { return pref } }
 })()

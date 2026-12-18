@@ -37,18 +37,42 @@ async function saveFile (name, data, mime = 'application/octet-stream', { share 
   return name
 }
 
-// ZIP bertahap (tidak menyusun satu larik raksasa di memori)
+// ZIP standar: ukuran & CRC ditulis di header lokal (tanpa "data descriptor"), nama UTF-8.
+// Terbaca oleh pembuka ZIP Android (ZipInputStream), Windows Explorer, 7-Zip, ArcGIS, QGIS, Google Earth.
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })()
+function crc32 (u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0 }
 function zipStream () {
-  const chunks = []; let done, fail
-  const finished = new Promise((r, j) => { done = r; fail = j })
-  const z = new fflate.Zip((err, dat, final) => { if (err) return fail(err); chunks.push(dat); if (final) done(new Blob(chunks, { type: 'application/zip' })) })
+  const parts = [], central = []; let offset = 0
+  const d = new Date(), dosT = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), dosD = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()
   return {
     add (name, data, store = false) {
-      const u8 = typeof data === 'string' ? fflate.strToU8(data) : data
-      const f = store ? new fflate.ZipPassThrough(name) : new fflate.ZipDeflate(name, { level: 6 })
-      z.add(f); f.push(u8, true)
+      const raw = typeof data === 'string' ? fflate.strToU8(data) : data
+      const crc = crc32(raw)
+      let body = raw, method = 0
+      if (!store) { const c = fflate.deflateSync(raw, { level: 6 }); if (c.length < raw.length) { body = c; method = 8 } }
+      const nm = fflate.strToU8(name)
+      const h = new DataView(new ArrayBuffer(30))
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, method, true)
+      h.setUint16(10, dosT, true); h.setUint16(12, dosD, true); h.setUint32(14, crc, true); h.setUint32(18, body.length, true); h.setUint32(22, raw.length, true)
+      h.setUint16(26, nm.length, true); h.setUint16(28, 0, true)
+      parts.push(new Uint8Array(h.buffer), nm, body)
+      central.push({ nm, crc, method, cs: body.length, us: raw.length, off: offset })
+      offset += 30 + nm.length + body.length
     },
-    end () { z.end(); return finished }
+    end () {
+      const start = offset; let size = 0
+      for (const e of central) {
+        const h = new DataView(new ArrayBuffer(46))
+        h.setUint32(0, 0x02014b50, true); h.setUint16(4, 0x031E, true); h.setUint16(6, 20, true); h.setUint16(8, 0x0800, true); h.setUint16(10, e.method, true)
+        h.setUint16(12, dosT, true); h.setUint16(14, dosD, true); h.setUint32(16, e.crc, true); h.setUint32(20, e.cs, true); h.setUint32(24, e.us, true)
+        h.setUint16(28, e.nm.length, true); h.setUint32(38, 0o100644 << 16, true); h.setUint32(42, e.off, true)
+        parts.push(new Uint8Array(h.buffer), e.nm); size += 46 + e.nm.length
+      }
+      const z = new DataView(new ArrayBuffer(22))
+      z.setUint32(0, 0x06054b50, true); z.setUint16(8, central.length, true); z.setUint16(10, central.length, true); z.setUint32(12, size, true); z.setUint32(16, start, true)
+      parts.push(new Uint8Array(z.buffer))
+      return Promise.resolve(new Blob(parts, { type: 'application/zip' }))
+    }
   }
 }
 
@@ -63,7 +87,7 @@ function segments (pts) { const out = []; let cur = []; for (const p of pts) { i
 // ---------- GPX ----------
 function buildGPX ({ title, tracks, photos, marks }) {
   const ll = p => ' lat="' + p.lat.toFixed(7) + '" lon="' + p.lon.toFixed(7) + '"', ele = p => p.alt != null ? '<ele>' + (+p.alt).toFixed(1) + '</ele>' : ''
-  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="ImpactGeo Studio 3.0" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>' + esc(title) + '</name><time>' + new Date().toISOString() + '</time></metadata>\n' +
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="ImpactGeo Studio 3.1" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>' + esc(title) + '</name><time>' + new Date().toISOString() + '</time></metadata>\n' +
     photos.map(p => '<wpt' + ll(p) + '>' + ele(p) + '<time>' + new Date(p.epoch).toISOString() + '</time><name>' + esc(p.code) + '</name><desc>' + esc(p.cat) + '</desc><sym>Camera</sym></wpt>').join('\n') + '\n' +
     marks.map(m => '<wpt' + ll(m) + '>' + ele(m) + '<time>' + new Date(m.epoch).toISOString() + '</time><name>' + esc(m.name) + '</name><desc>' + esc([m.cat, m.note].filter(Boolean).join(' · ')) + '</desc><sym>Flag</sym></wpt>').join('\n') + '\n' +
     tracks.map(t => '<trk><name>' + esc(t.name) + '</name>' + segments(t.points).map(s => '<trkseg>' + s.map(p => '<trkpt' + ll(p) + '>' + ele(p) + '<time>' + new Date(p.t).toISOString() + '</time></trkpt>').join('') + '</trkseg>').join('') + '</trk>').join('\n') + '\n</gpx>\n'
@@ -175,7 +199,26 @@ function csv (rows) {
   const keys = Object.keys(rows[0]), q = v => v == null ? '' : /[",\n;]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v)
   return '\ufeff' + keys.join(',') + '\r\n' + rows.map(r => keys.map(k => q(typeof r[k] === 'number' ? +r[k].toFixed(7) : r[k])).join(',')).join('\r\n') + '\r\n'
 }
+// Excel (.xlsx) sederhana: satu lembar per tabel. Terbuka benar di Excel mana pun tanpa masalah pemisah koma/titik koma.
+async function xlsx (sheets) {
+  sheets = sheets.filter(s => s.rows.length)
+  const x = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+  const col = n => { let s = ''; n++; while (n) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26) } return s }
+  const cell = (v, r, c) => { const ref = col(c) + (r + 1); if (v == null || v === '') return ''; if (typeof v === 'number' && isFinite(v)) return '<c r="' + ref + '"><v>' + v + '</v></c>'; return '<c r="' + ref + '" t="inlineStr"' + (r === 0 ? ' s="1"' : '') + '><is><t xml:space="preserve">' + x(v) + '</t></is></c>' }
+  const z = zipStream()
+  z.add('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + sheets.map((s, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>')
+  z.add('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+  z.add('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + sheets.map((s, i) => '<sheet name="' + x(s.name.slice(0, 31)) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets></workbook>')
+  z.add('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map((s, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') + '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>')
+  z.add('xl/styles.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')
+  sheets.forEach((s, i) => {
+    const keys = Object.keys(s.rows[0]), all = [keys, ...s.rows.map(r => keys.map(k => typeof r[k] === 'number' ? +r[k].toFixed(7) : r[k]))]
+    const widths = keys.map((k, c) => Math.min(60, Math.max(8, ...all.slice(0, 200).map(r => String(r[c] ?? '').length + 2))))
+    z.add('xl/worksheets/sheet' + (i + 1) + '.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>' + widths.map((w, c) => '<col min="' + (c + 1) + '" max="' + (c + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols><sheetData>' + all.map((r, ri) => '<row r="' + (ri + 1) + '">' + r.map((v, c) => cell(v, ri, c)).join('') + '</row>').join('') + '</sheetData></worksheet>')
+  })
+  return z.end()
+}
 const safeName = s => String(s || 'ImpactGeo').normalize('NFKD').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'ImpactGeo'
 
-window.Exporter = { Native, saveFile, zipStream, buildGPX, buildGeoJSON, buildKML, shapefiles, photoRow, markRow, trackRow, csv, safeName, segments, isoLocal }
+window.Exporter = { Native, b64, saveFile, zipStream, buildGPX, buildGeoJSON, buildKML, shapefiles, photoRow, markRow, trackRow, csv, xlsx, crc32, safeName, segments, isoLocal }
 })()

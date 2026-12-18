@@ -30,27 +30,26 @@ class TileMap {
     this.minZoom = 2; this.maxZoom = 22; this.base = 'osm'; this.pdf = null; this.bearing = 0; this.onRotate = null
     host.classList.add('tilemap')
     this.tilesEl = document.createElement('div'); this.tilesEl.className = 'tm-tiles'
-    this.pdfEl = document.createElement('div'); this.pdfEl.className = 'tm-pdf'
+    this.pdfCanvas = document.createElement('canvas'); this.pdfCanvas.className = 'tm-pdfc'
     this.canvas = document.createElement('canvas'); this.canvas.className = 'tm-overlay'
-    host.append(this.tilesEl, this.pdfEl, this.canvas)
-    this.tiles = new Map(); this.pdfTiles = new Map(); this.overlays = []; this.pointers = new Map()
+    host.append(this.tilesEl, this.pdfCanvas, this.canvas)
+    this.tiles = new Map(); this.overlays = []; this.pointers = new Map()
     this.onMove = this.onTap = this.onUserMove = this.onLongPress = null
     this.centerOffset = 0
     this._bind(); new ResizeObserver(() => this.resize()).observe(host); this.resize()
   }
   setBase (key) { if (!BASEMAPS[key] || key === this.base) return; this.base = key; for (const t of this.tiles.values()) t.remove(); this.tiles.clear(); this.render() }
   setPdf (layer) {
-    for (const t of this.pdfTiles.values()) { t.cancel && t.cancel(); t.remove() }
-    this.pdfTiles.clear(); this.pdfEl.replaceChildren()
+    if (this.pdf && this.pdf !== layer && this.pdf.dispose) this.pdf.dispose()
     this.pdf = layer
-    if (layer && layer.overview) this.pdfEl.append(layer.overview)
+    if (layer) layer.onUpdate = () => this.render()
     this.render()
   }
   get attribution () { return BASEMAPS[this.base].attr }
   resize () {
     const r = this.host.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 3)
     this.w = r.width; this.h = r.height; this.dpr = dpr
-    this.canvas.width = Math.round(r.width * dpr); this.canvas.height = Math.round(r.height * dpr)
+    for (const c of [this.canvas, this.pdfCanvas]) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr) }
     this.render()
   }
   worldSize (z = this.zoom) { return TILE * Math.pow(2, z) }
@@ -107,9 +106,9 @@ class TileMap {
   _draw () {
     if (!this.w) return
     const rt = this.bearing ? 'rotate(' + (-this.bearing).toFixed(2) + 'deg)' : ''
-    for (const el of [this.tilesEl, this.pdfEl]) { el.style.transformOrigin = (this.w / 2) + 'px ' + this.cy() + 'px'; el.style.transform = rt }
+    this.tilesEl.style.transformOrigin = (this.w / 2) + 'px ' + this.cy() + 'px'; this.tilesEl.style.transform = rt
     this._drawTiles()
-    if (this.pdf) this._drawPdf()
+    this._drawPdf()
     const g = this.canvas.getContext('2d')
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); g.clearRect(0, 0, this.w, this.h)
     for (const f of this.overlays) { g.save(); try { f(g, this) } catch (e) { console.error(e) } g.restore() }
@@ -156,29 +155,27 @@ class TileMap {
       this._place(img, tx, ty, R)
     }
   }
+  // Peta PDF digambar ke satu kanvas seukuran layar: gambar ringkas seluruh halaman + gambar tajam
+  // area yang sedang dilihat (dibuat ulang saat peta diam). Tidak ada elemen raksasa, tidak berkedip.
   _drawPdf () {
-    const P = this.pdf
-    if (P.overview && P.overviewMatrix) {
-      const ws = this.worldSize(), c = project(this.lat, this.lon)
-      const [a, b, cc, d, e, f] = P.overviewMatrix // piksel overview → merkator (0..1)
-      const m = [a * ws, b * ws, cc * ws, d * ws, (e - c.x) * ws + this.w / 2, (f - c.y) * ws + this.cy()]
-      P.overview.style.transform = 'matrix(' + m.map(v => v.toFixed(6)).join(',') + ')'
-      P.overview.style.opacity = P.opacity ?? 1
+    const g = this.pdfCanvas.getContext('2d'), P = this.pdf
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.pdfCanvas.width, this.pdfCanvas.height)
+    if (!P) return
+    const ws = this.worldSize(), c = project(this.lat, this.lon), r = -this.bearing * Math.PI / 180, co = Math.cos(r), si = Math.sin(r)
+    const a = ws * co, b = ws * si, cc = -ws * si, d = ws * co, cy = this.cy()
+    const S = [a, b, cc, d, this.w / 2 - (a * c.x + cc * c.y), cy - (b * c.x + d * c.y)] // merkator → layar
+    const mul = (A, B) => [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1], A[0] * B[2] + A[2] * B[3], A[1] * B[2] + A[3] * B[3], A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]]
+    g.globalAlpha = P.opacity ?? 1; g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'
+    for (const R of P.rasters()) {
+      const M = mul(S, R.matrix), k = this.dpr
+      g.setTransform(M[0] * k, M[1] * k, M[2] * k, M[3] * k, M[4] * k, M[5] * k)
+      if (R.clip) { g.save(); g.beginPath(); R.clip.forEach(([x, y], i) => (i ? g.lineTo : g.moveTo).call(g, x, y)); g.closePath(); g.clip() }
+      g.drawImage(R.canvas, 0, 0)
+      if (R.clip) g.restore()
     }
-    const tz = Math.max(0, Math.min(P.maxZoom ?? 22, Math.round(this.zoom)))
-    const R = this._range(tz), want = new Set(), [bx0, by0, bx1, by1] = P.bounds
-    if (tz >= (P.minTileZoom ?? 0)) {
-      for (let ty = R.y0; ty <= R.y1; ty++) for (let tx = R.x0; tx <= R.x1; tx++) {
-        if ((tx + 1) / R.n < bx0 || tx / R.n > bx1 || (ty + 1) / R.n < by0 || ty / R.n > by1) continue
-        const key = tz + '/' + tx + '/' + ty
-        want.add(key)
-        let el = this.pdfTiles.get(key)
-        if (!el) { el = P.makeTile(tz, tx, ty, this.dpr); el.classList.add('tm-tile', 'tm-ptile'); this.pdfEl.append(el); this.pdfTiles.set(key, el) }
-        el.style.opacity = P.opacity ?? 1
-        this._place(el, tx, ty, R)
-      }
-    }
-    for (const [k, el] of this.pdfTiles) if (!want.has(k)) { el.cancel && el.cancel(); el.remove(); this.pdfTiles.delete(k) }
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1
+    const cs = [[0, 0], [this.w, 0], [0, this.h], [this.w, this.h]].map(([x, y]) => this.screenToMerc(x, y))
+    P.request({ x0: Math.min(...cs.map(q => q.x)), y0: Math.min(...cs.map(q => q.y)), x1: Math.max(...cs.map(q => q.x)), y1: Math.max(...cs.map(q => q.y)), ws, k: Math.min(2, this.dpr) })
   }
   _bind () {
     const el = this.host

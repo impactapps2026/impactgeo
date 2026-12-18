@@ -98,16 +98,6 @@ function buildTransform (pagePts, geo) {
   return { B, err: residual(B, pagePts, merc) }
 }
 
-// ---------- antrean render ----------
-const queue = []; let running = 0
-function enqueue (job) { queue.push(job); pump() }
-function pump () {
-  while (running < 2 && queue.length) {
-    const job = queue.shift(); if (job.cancelled) continue
-    running++
-    job.run().catch(e => { if (e && e.name !== 'RenderingCancelledException') console.warn(e) }).finally(() => { running--; pump() })
-  }
-}
 
 // ---------- buka PDF sebagai lapisan peta ----------
 const cache = new Map() // docId → {pdf, pages}
@@ -141,35 +131,61 @@ async function makeLayer (doc, opts = {}) {
   const [vx0, vy0, vx1, vy1] = page.view
   const corners = [[vx0, vy0], [vx1, vy0], [vx1, vy1], [vx0, vy1]].map(([x, y]) => M.ap(B, x, y))
   const bounds = [Math.min(...corners.map(c => c[0])), Math.min(...corners.map(c => c[1])), Math.max(...corners.map(c => c[0])), Math.max(...corners.map(c => c[1]))]
-  // overview: seluruh halaman maks ~2048 px
+  // gambar ringkas seluruh halaman (maks ~4 MP)
   const ovScale = Math.min(2048 / Math.max(V1.width, V1.height), Math.sqrt(4e6 / (V1.width * V1.height)))
   const ovVp = page.getViewport({ scale: ovScale })
-  const ov = document.createElement('canvas'); ov.width = Math.ceil(ovVp.width); ov.height = Math.ceil(ovVp.height); ov.className = 'tm-ov'
+  const ov = document.createElement('canvas'); ov.width = Math.ceil(ovVp.width); ov.height = Math.ceil(ovVp.height)
   const ovMatrix = M.mul(B, M.inv(ovVp.transform)) // piksel overview → merkator
-  const ovReady = page.render({ canvas: ov, viewport: ovVp, background: 'white' }).promise.catch(e => { console.warn(e); throw e })
-  // skala halaman (piksel per pt) pada zoom 0
-  const detB = Math.sqrt(Math.abs(B[0] * B[3] - B[1] * B[2])) * 256
-  const zFor = pxPerPt => Math.log2(pxPerPt / detB)
+  const detB = Math.sqrt(Math.abs(B[0] * B[3] - B[1] * B[2])) // merkator per pt
+  const ovPxPerPt = ovScale
+  const zFor = pxPerPt => Math.log2(pxPerPt / (detB * 256))
+  let detail = null, job = null, timer = 0, lastKey = '', disposed = false
+  const pageClip = corners // batas halaman (merkator) agar area di luar halaman tidak tertutup
+  async function renderDetail (v) {
+    if (disposed) return
+    let x0 = Math.max(v.x0, bounds[0]), y0 = Math.max(v.y0, bounds[1]), x1 = Math.min(v.x1, bounds[2]), y1 = Math.min(v.y1, bounds[3])
+    if (x1 <= x0 || y1 <= y0) return
+    let s = v.ws * v.k // piksel per satuan merkator
+    if (s * detB <= ovPxPerPt * 1.2) { if (detail) { detail = null; layer.onUpdate && layer.onUpdate() } return } // gambar ringkas sudah cukup tajam
+    s = Math.min(s, 10 / detB) // maks 10 px per pt
+    const padX = (x1 - x0) * 0.15, padY = (y1 - y0) * 0.15 // sedikit lebih luas agar geser kecil tetap tajam
+    x0 = Math.max(bounds[0], x0 - padX); x1 = Math.min(bounds[2], x1 + padX); y0 = Math.max(bounds[1], y0 - padY); y1 = Math.min(bounds[3], y1 + padY)
+    let W = (x1 - x0) * s, H = (y1 - y0) * s
+    if (W * H > 5e6) { const f = Math.sqrt(5e6 / (W * H)); s *= f; W *= f; H *= f }
+    W = Math.max(1, Math.ceil(W)); H = Math.max(1, Math.ceil(H))
+    const c = document.createElement('canvas'); c.width = W; c.height = H
+    const T = M.mul(M.mul([s, 0, 0, s, -x0 * s, -y0 * s], B), V1inv)
+    const task = page.render({ canvas: c, viewport: V1, transform: T, background: 'rgba(0,0,0,0)' })
+    job = task
+    try { await task.promise } catch (e) { c.width = c.height = 0; return }
+    if (job !== task || disposed) { c.width = c.height = 0; return }
+    job = null
+    if (detail) detail.canvas.width = detail.canvas.height = 0
+    detail = { canvas: c, matrix: [1 / s, 0, 0, 1 / s, x0, y0], clip: null }
+    layer.onUpdate && layer.onUpdate()
+  }
   const layer = {
     doc, geo, page, pages: entry.pdf.numPages, bounds, opacity: opts.opacity ?? 1,
-    overview: ov, overviewMatrix: ovMatrix, ready: ovReady,
-    minTileZoom: Math.ceil(zFor(ovScale * 0.9 / Math.min(2, window.devicePixelRatio || 1))),
+    onUpdate: null,
+    ready: null,
     maxZoom: Math.floor(zFor(12)),
     pageToMerc: (x, y) => M.ap(B, x, y),
     mercToPage: (mx, my) => M.ap(M.inv(B), mx, my),
-    makeTile (z, x, y, dpr) {
-      const k = Math.min(2, dpr || 1), c = document.createElement('canvas')
-      c.width = c.height = 256 * k
-      const s = 256 * Math.pow(2, z) * k
-      const D = M.mul([s, 0, 0, s, -x * 256 * k, -y * 256 * k], B) // halaman → piksel tile
-      const T = M.mul(D, V1inv)
-      let task = null
-      const job = { cancelled: false, run: async () => { if (job.cancelled) return; task = page.render({ canvas: c, viewport: V1, transform: T, background: 'rgba(0,0,0,0)' }); await task.promise; c.classList.add('ok') } }
-      c.cancel = () => { job.cancelled = true; if (task) task.cancel() }
-      enqueue(job)
-      return c
-    }
+    rasters () {
+      const out = [{ canvas: ov, matrix: ovMatrix }]
+      if (detail) { const inv = M.inv(detail.matrix); detail.clip = pageClip.map(([x, y]) => M.ap(inv, x, y)); out.push(detail) }
+      return out
+    },
+    request (v) {
+      const key = [v.x0, v.y0, v.x1, v.y1].map(n => n.toPrecision(8)).join() + v.k
+      if (key === lastKey) return
+      lastKey = key; clearTimeout(timer)
+      if (job) { try { job.cancel() } catch {} job = null }
+      timer = setTimeout(() => renderDetail(v), 280)
+    },
+    dispose () { disposed = true; clearTimeout(timer); if (job) try { job.cancel() } catch {} if (detail) detail.canvas.width = detail.canvas.height = 0; detail = null; ov.width = ov.height = 0 }
   }
+  layer.ready = page.render({ canvas: ov, viewport: ovVp, background: 'white' }).promise.then(() => { layer.onUpdate && layer.onUpdate() })
   return layer
 }
 
