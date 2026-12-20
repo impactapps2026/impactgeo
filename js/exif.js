@@ -19,7 +19,7 @@ function buildApp1 (t) {
   ifd0.push([0x010F, 2, ascii(t.make || 'ImpactGeo')], [0x0110, 2, ascii('ImpactGeo Studio')])
   // Tag wajib standar EXIF 2.3 agar pembaca ketat (ArcGIS, Windows) menerima berkas
   ifd0.push([0x0112, 3, [1]], [0x011A, 5, [[72, 1]]], [0x011B, 5, [[72, 1]]], [0x0128, 3, [2]], [0x0213, 3, [1]])
-  ifd0.push([0x0131, 2, ascii('ImpactGeo Studio 3.1')])
+  ifd0.push([0x0131, 2, ascii('ImpactGeo Studio 3.2')])
   ifd0.push([0x0132, 2, ascii(dtStr)])
   if (t.artist) ifd0.push([0x013B, 2, ascii(t.artist)])
   exif.push([0x9000, 7, enc.encode('0230')], [0x9003, 2, ascii(dtStr)], [0x9004, 2, ascii(dtStr)], [0x9010, 2, ascii(off)], [0x9011, 2, ascii(off)], [0x9101, 7, new Uint8Array([1, 2, 3, 0])], [0xA000, 7, enc.encode('0100')], [0xA001, 3, [1]])

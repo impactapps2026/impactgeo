@@ -88,7 +88,7 @@ function segments (pts) { const out = []; let cur = []; for (const p of pts) { i
 // ---------- GPX ----------
 function buildGPX ({ title, tracks, photos, marks }) {
   const ll = p => ' lat="' + p.lat.toFixed(7) + '" lon="' + p.lon.toFixed(7) + '"', ele = p => p.alt != null ? '<ele>' + (+p.alt).toFixed(1) + '</ele>' : ''
-  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="ImpactGeo Studio 3.1" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>' + esc(title) + '</name><time>' + new Date().toISOString() + '</time></metadata>\n' +
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="ImpactGeo Studio 3.2" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>' + esc(title) + '</name><time>' + new Date().toISOString() + '</time></metadata>\n' +
     photos.map(p => '<wpt' + ll(p) + '>' + ele(p) + '<time>' + new Date(p.epoch).toISOString() + '</time><name>' + esc(p.code) + '</name><desc>' + esc(p.cat) + '</desc><sym>Camera</sym></wpt>').join('\n') + '\n' +
     marks.map(m => '<wpt' + ll(m) + '>' + ele(m) + '<time>' + new Date(m.epoch).toISOString() + '</time><name>' + esc(m.name) + '</name><desc>' + esc([m.cat, m.note].filter(Boolean).join(' · ')) + '</desc><sym>Flag</sym></wpt>').join('\n') + '\n' +
     tracks.map(t => '<trk><name>' + esc(t.name) + '</name>' + segments(t.points).map(s => '<trkseg>' + s.map(p => '<trkpt' + ll(p) + '>' + ele(p) + '<time>' + new Date(p.t).toISOString() + '</time></trkpt>').join('') + '</trkseg>').join('') + '</trk>').join('\n') + '\n</gpx>\n'

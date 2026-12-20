@@ -1,4 +1,4 @@
-// ImpactGeo Studio 3.1 — peta dulu: GPS, tracking (juga saat layar mati), titik, foto geotag ber-EXIF,
+// ImpactGeo Studio 3.2 — peta dulu: GPS, tracking (juga saat layar mati), titik, foto geotag ber-EXIF,
 // peta PDF/GeoPDF dengan ikat manual, proyek, ekspor GIS, cadangan.
 'use strict'
 
@@ -469,14 +469,15 @@ function gpsSheet () {
 // ================= Titik lapangan =================
 function markForm (mk, pos) {
   const isNew = !mk
-  mk = mk || { projectId: S.proj.id, name: 'T-' + String(S.marks.length + 1).padStart(3, '0'), cat: '', note: '', lat: pos.lat, lon: pos.lon, acc: pos.acc, alt: pos.alt, epoch: pos.t || Date.now(), nAvg: 1 }
+  mk = mk || { projectId: S.proj.id, name: 'T-' + String(Math.max(S.marks.length, ...S.marks.map(m => +(String(m.name).match(/^T-(\d+)$/) || [0, 0])[1])) + 1).padStart(3, '0'), cat: '', note: '', lat: pos.lat, lon: pos.lon, acc: pos.acc, alt: pos.alt, epoch: pos.t || Date.now(), nAvg: 1 }
   sheet(isNew ? 'Titik baru' : 'Ubah titik', '<div class=kv><span>Koordinat</span><b id=mkC>' + fmtCoord(mk.lat, mk.lon) + '</b></div><div class=kv><span>Akurasi</span><b id=mkA>' + (mk.acc != null ? '±' + mk.acc.toFixed(1) + ' m' : 'dipilih di peta') + '</b></div>' +
     (isNew && pos.acc != null ? '<button class=wide id=mkAvg>Rata-ratakan GPS 15 detik</button>' : '') +
     '<label>Nama<input id=mkName value="' + esc(mk.name) + '" maxlength=40></label><label>Kategori<input id=mkCat value="' + esc(mk.cat) + '" list=mkCats placeholder="mis. Batas, Patok, Sumber air" maxlength=40></label><datalist id=mkCats>' + [...new Set(S.marks.map(m => m.cat).filter(Boolean))].map(c => '<option value="' + esc(c) + '">').join('') + '</datalist>' +
     '<label>Catatan<textarea id=mkNote rows=2 maxlength=254>' + esc(mk.note) + '</textarea></label><button class="wide primary" id=mkSave>Simpan titik</button>')
   if ($('mkAvg')) $('mkAvg').onclick = async e => {
     const b = e.target; b.disabled = true; const got = []; const t0 = Date.now()
-    while (Date.now() - t0 < 15000) { await new Promise(r => setTimeout(r, 1000)); if (S.fix && Date.now() - S.fix.t < 3000) got.push({ ...S.fix }); b.textContent = 'Merata-ratakan… ' + Math.round((Date.now() - t0) / 1000) + ' dtk · ' + got.length + ' fix' }
+    while (Date.now() - t0 < 15000) { await new Promise(r => setTimeout(r, 1000)); if (!b.isConnected) return; if (S.fix && Date.now() - S.fix.t < 3000) got.push({ ...S.fix }); b.textContent = 'Merata-ratakan… ' + Math.round((Date.now() - t0) / 1000) + ' dtk · ' + got.length + ' fix' }
+    if (!b.isConnected) return
     if (got.length) {
       const w = got.map(f => 1 / Math.max(1, f.acc) ** 2), W = w.reduce((a, b) => a + b, 0)
       mk.lat = got.reduce((s, f, i) => s + f.lat * w[i], 0) / W; mk.lon = got.reduce((s, f, i) => s + f.lon * w[i], 0) / W
@@ -529,8 +530,10 @@ function stopCamera () { if (stream) { stream.getTracks().forEach(t => t.stop())
 function layoutCam () {
   if (page !== 'camera') return
   const v = $('view').getBoundingClientRect(), A = camRatio(), top0 = $('camera').querySelector('.camtop').offsetHeight - 14, bot = $('camera').querySelector('.cambottom').offsetHeight - 22
-  let fw = v.width, fh = fw * A; if (fh > v.height) { fh = v.height; fw = fh / A }
-  const top = v.height - fh - top0 >= bot ? top0 : Math.max(0, v.height - bot - fh)
+  // bingkai selalu utuh di antara bilah atas dan tombol bawah, agar info geotag (kompas, peta inset) tidak tertutup ikon
+  const avail = Math.max(200, v.height - top0 - bot)
+  let fw = v.width, fh = fw * A; if (fh > avail) { fh = avail; fw = fh / A }
+  const top = top0 + Math.max(0, (avail - fh) * 0.35)
   Object.assign($('frame').style, { width: fw + 'px', height: fh + 'px', left: (v.width - fw) / 2 + 'px', top: top + 'px' })
   $('ratioBtn').textContent = S.set.camRatio === '16:9' ? '16:9' : '4:3'
   drawCamOver(true)
@@ -697,7 +700,7 @@ async function endPlacing (ok) {
 
 function photoSheet (p, afterSnap = false) {
   let url = URL.createObjectURL(p.blob), stampUrl = null; const fields = S.proj.fields || []
-  sheet(esc(cats.cats[p.i]) + ' · ' + codeOf(p), '<div class=phWrap><img class=photoBig id=phImg src="' + url + '" alt=""><button id=phToggle hidden>Foto asli</button></div>' +
+  sheet(esc(cats.cats[p.i]) + ' · ' + codeOf(p), '<div class=phWrap><img class=photoBig id=phImg data-n="' + p.n + '" src="' + url + '" alt=""><button id=phToggle hidden>Foto asli</button></div>' +
     [['Koordinat', p.lat != null ? fmtCoord(p.lat, p.lon) : 'belum ada'], ['Akurasi', p.acc != null ? '±' + Math.round(p.acc) + ' m' : '—'], ['Waktu', new Date(p.epoch).toLocaleString('id-ID')], ['Sumber', p.src || 'kamera']].map(([a, b]) => '<div class=kv><span>' + a + '</span><b>' + b + '</b></div>').join('') +
     '<label>Jenis<select id=phCat>' + cats.cats.map((c, i) => '<option value="' + i + '"' + (i === p.i ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></label>' +
     fields.map((f, k) => '<label>' + esc(f.name) + (f.type === 'choice' ? '<select data-fx="' + k + '"><option value=""></option>' + (f.options || []).map(o => '<option' + ((p.extra || {})[f.name] === o ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>' : '<input data-fx="' + k + '" ' + (f.type === 'number' ? 'type=number step=any inputmode=decimal' : '') + ' value="' + esc((p.extra || {})[f.name] ?? '') + '">') + '</label>').join('') +
@@ -708,7 +711,7 @@ function photoSheet (p, afterSnap = false) {
     try {
       const q = { ...p, code: codeOf(p), cat: cats.cats[p.i] }; q._snapImg = await Stamp.prep(p).catch(() => null)
       const bmp = await createImageBitmap(p.blob), c = document.createElement('canvas'); Stamp.paint(bmp, q, Stamp.pref, ctx(), c, 1600); bmp.close && bmp.close()
-      const b = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88)); if (!$('phImg')) return
+      const b = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88)); if (!$('phImg') || $('phImg').dataset.n !== String(p.n)) return
       stampUrl = URL.createObjectURL(b); $('phImg').src = stampUrl; $('phToggle').hidden = false
       $('phToggle').onclick = () => { const s = $('phImg').src === stampUrl; $('phImg').src = s ? url : stampUrl; $('phToggle').textContent = s ? 'Dengan info geotag' : 'Foto asli' }
     } catch (e) { console.warn(e) }
@@ -939,13 +942,13 @@ function settingsSheet () {
     '<label class="row line">Batas akurasi tracking<select id=sAcc><option value=20>20 m</option><option value=30>30 m</option><option value=50>50 m</option><option value=100>100 m</option></select></label>' +
     '<label class="row line">Jarak minimal antar titik jalur<select id=sDist><option value=1>1 m</option><option value=3>3 m</option><option value=5>5 m</option><option value=10>10 m</option></select></label>' +
     '<label class="row line">Huruf besar<input type=checkbox id=sBig' + (s.big ? ' checked' : '') + '></label><label class="row line">Pasang info geotag pada foto ekspor<input type=checkbox id=sStamp' + (s.stampOn ? ' checked' : '') + '></label><label class="row line">Simpan salinan foto ke Galeri HP<input type=checkbox id=sGal' + (s.toGallery ? ' checked' : '') + '></label>' +
-    '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.1</p>')
+    '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.2</p>')
   $('sFmt').value = s.coordFmt; $('sAcc').value = s.accLimit; $('sDist').value = s.minDist
   $('sSave').onclick = () => { s.staff = $('sStaff').value.trim(); s.coordFmt = $('sFmt').value; s.accLimit = +$('sAcc').value; s.minDist = +$('sDist').value; s.big = $('sBig').checked; s.stampOn = $('sStamp').checked; s.toGallery = $('sGal').checked; saveSet(); closeSheet(); renderPanel(); renderData(); toast('Pengaturan disimpan') }
   $('sStampCfg').onclick = () => geotagSettings(); $('sCats').onclick = setupCats; $('sHelp').onclick = helpSheet
 }
 function helpSheet () {
-  sheet('Panduan singkat', '<p><b>Peta & Tracking</b> · Tekan Mulai tracking. Rekaman tetap berjalan saat layar mati (ada notifikasi). Tarik panel bawah ke bawah untuk memperluas peta. Tombol Layer: OSM / Satelit, kepekatan PDF, simpan peta offline. Tahan lama di peta untuk menandai titik.</p><p><b>Titik</b> · Menandai lokasi dengan nama, kategori, catatan; bisa dirata-ratakan 15 detik.</p><p><b>Geotag</b> · Pilih kode jenis, tekan tombol putih. Koordinat tersimpan di file foto (EXIF) dan di atribut. Galeri membaca lokasi dari foto.</p><p><b>Peta PDF</b> · Impor PDF/GeoPDF. GeoPDF langsung menampilkan posisi Anda; PDF biasa bisa diikat ke 2–4 titik koordinat.</p><p><b>Hasil</b> · Ekspor SHP, KMZ, GPX, GeoJSON, CSV, PDF; cadangan; pengaturan.</p>')
+  sheet('Panduan singkat', '<p><b>Peta & Tracking</b> · Tekan Mulai tracking. Rekaman tetap berjalan saat layar mati (ada notifikasi). Tarik panel bawah untuk memperluas peta, putar peta dengan dua jari, ketuk kompas untuk kembali ke utara. Tombol Layer: OSM / Satelit, kepekatan PDF, simpan peta offline. Tahan lama di peta untuk menandai titik.</p><p><b>Titik</b> · Menandai lokasi dengan nama, kategori, catatan; bisa dirata-ratakan 15 detik.</p><p><b>Geotag</b> · Pilih jenis, tekan tombol putih. Info geotag (koordinat, waktu, kompas, peta inset) tampil langsung di kamera dan terpasang di foto. HP dimiringkan = foto mendatar. Ikon galeri membaca lokasi dari foto lama.</p><p><b>Titik Foto</b> · Daftar semua foto beserta koordinatnya; ketuk ⌖ untuk melihat lokasinya di peta.</p><p><b>Peta PDF</b> · Impor PDF/GeoPDF. GeoPDF langsung menampilkan posisi Anda; PDF biasa bisa diikat ke 2–4 titik koordinat.</p><p><b>Hasil</b> · Ekspor SHP, KMZ, Excel, GPX, GeoJSON, CSV, laporan PDF; cadangan; pengaturan. Panduan membuka di ArcGIS ada di file BACA.txt dalam ZIP.</p>')
 }
 
 // ================= Ekspor =================
@@ -956,7 +959,8 @@ function exportData (sel = {}) {
   const tracks = sel.cat == null ? S.tracks.filter(t => t.points.length > 1).map(t => ({ ...t, activeMs: activeMs(t), ctx: c })) : []
   return { c, photos, marks, tracks, title: c.project + (c.block ? ' ' + c.block : ''), rowsPhoto: photos.map(p => Exporter.photoRow(p, c)), rowsMark: marks.map(m => Exporter.markRow(m, c)) }
 }
-const fname = ext => Exporter.safeName(S.proj.name + (S.proj.block ? '_' + S.proj.block : '')) + '_' + new Date().toISOString().slice(0, 10) + ext
+const today = () => Exporter.isoLocal(Date.now()).slice(0, 10) // tanggal lokal HP, bukan UTC
+const fname = ext => Exporter.safeName(S.proj.name + (S.proj.block ? '_' + S.proj.block : '')) + '_' + today() + ext
 async function photoBytes (p, stamp = S.set.stampOn) { // JPEG ber-EXIF GPS, dengan info geotag bila diaktifkan
   const q = { ...p, code: p.code || codeOf(p), cat: p.cat || cats.cats[p.i] }
   let bytes = new Uint8Array(await p.blob.arrayBuffer())
@@ -977,7 +981,7 @@ async function busy (label, fn) {
   try { await fn(prog); closeSheet() } catch (e) { console.error(e); if (d.open) $('bt').textContent = 'Gagal: ' + (e && e.message || e); else toast('Gagal: ' + (e && e.message || e), 6000) }
 }
 async function addPhotos (z, photos, prog, dir = 'foto/') { for (let k = 0; k < photos.length; k++) { z.add(dir + photos[k].code + '.jpg', await photoBytes(photos[k]), true); prog(k + 1, photos.length, 'Foto ' + (k + 1) + ' / ' + photos.length) } }
-function readme (E) { return 'ImpactGeo Studio 3.1\r\nProyek: ' + E.c.project + '\r\nBlok: ' + (E.c.block || '-') + '\r\nPetugas: ' + (E.c.staff || '-') + '\r\nDibuat: ' + Exporter.isoLocal(Date.now()) + '\r\nSistem koordinat: WGS 84 (EPSG:4326); kolom X_UTM/Y_UTM dalam zona UTM masing-masing.\r\n\r\nTitik_Foto.shp      lokasi foto geotag (kolom FOTO = alamat foto relatif)\r\nTitik_Lapangan.shp  titik yang ditandai\r\nJalur_Tracking.shp  jalur GPS\r\nfoto/               foto JPG ber-EXIF GPS (WGS 84)\r\n\r\nMEMBUKA DI ArcGIS Pro\r\n1. Ekstrak ZIP ini dulu (jangan dibuka langsung dari dalam ZIP).\r\n2. Cara A - langsung dari foto: Analysis > Tools > cari "GeoTagged Photos To Points".\r\n   Input Folder = folder foto, centang Add Photos As Attachments, Run.\r\n   Hasilnya titik per foto (kolom Path, Name, DateTime, Direction) dan fotonya muncul di popup.\r\n3. Cara B - dengan atribut lengkap: Add Data > Titik_Foto.shp (proyeksi sudah ada di .prj).\r\n   Kolom FOTO berisi alamat foto relatif, misalnya foto/MRN-0001.jpg.\r\n\r\nQGIS: Processing > Import Geotagged Photos, atau tambahkan Titik_Foto.shp.\r\n' }
+function readme (E) { return 'ImpactGeo Studio 3.2\r\nProyek: ' + E.c.project + '\r\nBlok: ' + (E.c.block || '-') + '\r\nPetugas: ' + (E.c.staff || '-') + '\r\nDibuat: ' + Exporter.isoLocal(Date.now()) + '\r\nSistem koordinat: WGS 84 (EPSG:4326); kolom X_UTM/Y_UTM dalam zona UTM masing-masing.\r\n\r\nTitik_Foto.shp      lokasi foto geotag (kolom FOTO = alamat foto relatif)\r\nTitik_Lapangan.shp  titik yang ditandai\r\nJalur_Tracking.shp  jalur GPS\r\nfoto/               foto JPG ber-EXIF GPS (WGS 84)\r\n\r\nMEMBUKA DI ArcGIS Pro\r\n1. Ekstrak ZIP ini dulu (jangan dibuka langsung dari dalam ZIP).\r\n2. Cara A - langsung dari foto: Analysis > Tools > cari "GeoTagged Photos To Points".\r\n   Input Folder = folder foto, centang Add Photos As Attachments, Run.\r\n   Hasilnya titik per foto (kolom Path, Name, DateTime, Direction) dan fotonya muncul di popup.\r\n3. Cara B - dengan atribut lengkap: Add Data > Titik_Foto.shp (proyeksi sudah ada di .prj).\r\n   Kolom FOTO berisi alamat foto relatif, misalnya foto/MRN-0001.jpg.\r\n\r\nQGIS: Processing > Import Geotagged Photos, atau tambahkan Titik_Foto.shp.\r\n' }
 async function kmz (E, prog, z0) {
   const z = z0 || Exporter.zipStream()
   z.add('doc.kml', Exporter.buildKML({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark, withImages: true }))
@@ -1050,7 +1054,7 @@ function backupMenu () {
     const data = { app: 'ImpactGeo', version: 3, created: Date.now(), project: S.proj, cats, tracks: S.tracks.map(t => ({ ...trackMeta(t), points: t.points.map(({ id, trackId, ...p }) => p) })), marks: S.marks, photos: S.photos.map(({ blob, url, ...p }) => p) }
     z.add('data.json', JSON.stringify(data))
     for (let k = 0; k < S.photos.length; k++) { z.add('foto/' + S.photos[k].n + '.jpg', new Uint8Array(await S.photos[k].blob.arrayBuffer()), true); prog(k + 1, S.photos.length) }
-    await Exporter.saveFile(Exporter.safeName(S.proj.name) + '_cadangan_' + new Date().toISOString().slice(0, 10) + '.igeo.zip', await z.end(), 'application/zip')
+    await Exporter.saveFile(Exporter.safeName(S.proj.name) + '_cadangan_' + today() + '.igeo.zip', await z.end(), 'application/zip')
   })
   $('bkRestore').onclick = () => $('restoreFile').click()
 }
