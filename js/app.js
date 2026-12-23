@@ -1,4 +1,4 @@
-// ImpactGeo Studio 3.2 — peta dulu: GPS, tracking (juga saat layar mati), titik, foto geotag ber-EXIF,
+// ImpactGeo Studio 3.3 — peta dulu: GPS, tracking (juga saat layar mati), titik, foto geotag ber-EXIF,
 // peta PDF/GeoPDF dengan ikat manual, proyek, ekspor GIS, cadangan.
 'use strict'
 
@@ -30,7 +30,7 @@ const needPdfLib = () => window.PDFLib ? Promise.resolve() : (pdfLibP ||= loadSc
 
 // ================= Status =================
 const S = {
-  set: Object.assign({ staff: '', coordFmt: 'dd', accLimit: 50, minDist: 3, big: false, stampOn: true, toGallery: true, camRatio: '4:3' }, Prefs.get('set3', {})),
+  set: Object.assign({ staff: '', coordFmt: 'dd', accLimit: 50, minDist: 3, big: false, stampOn: true, toGallery: true, camRatio: '4:3', autoBackup: true, autoPhotos: false, blockMock: true }, Prefs.get('set3', {})),
   projects: [], proj: null, tracks: [], photos: [], marks: [], docs: [],
   fix: null, gpsErr: null, compass: null, course: null,
   rec: null, tab: 'map', follow: true, measuring: false, mpts: [], tie: null, placing: null, nav: null,
@@ -40,7 +40,7 @@ const cats = Prefs.get('cats', null) || { cats: ['Durian', 'Jengkol', 'Mangga', 
 cats.enabled = cats.enabled || cats.cats.map(() => true)
 const saveCats = () => Prefs.set('cats', cats)
 const saveSet = () => { Prefs.set('set3', S.set); document.body.classList.toggle('big', !!S.set.big) }
-const ctx = () => ({ project: S.proj ? S.proj.name : '', block: S.proj ? S.proj.block : '', staff: S.set.staff, fields: S.proj ? S.proj.fields || [] : [] })
+const ctx = () => ({ project: S.proj ? S.proj.name : '', block: S.proj ? S.proj.block : '', staff: S.set.staff, fields: S.proj ? Survey.photoFieldsOf() : [], markFields: S.proj ? Survey.markFieldsOf() : [] })
 // ID foto (DRN-0001…) dihitung sekali lalu disimpan; dihitung ulang hanya saat daftar foto berubah
 let codeCache = null, codeVer = 0
 function photoCodes () {
@@ -81,6 +81,7 @@ async function openProject (p) {
   S.photos = photos.sort((a, b) => a.n - b.n)
   { const legacy = S.photos.filter(q => !q.code); if (legacy.length) { codeCache = null; const m = photoCodes(); for (const q of legacy) { q.code = m.get(q); saveRec(q).catch(() => {}) } } }
   S.marks = marks.sort((a, b) => a.epoch - b.epoch)
+  await Survey.loadProject(p)
   const live = S.tracks.find(t => t.state === 1 || t.state === 2)
   if (live && live.state === 1 && !S.rec) { // aplikasi sempat tertutup saat merekam
     const last = live.points.at(-1); live.activeMs += Math.max(0, (last ? last.t : live.resumedAt) - live.resumedAt); live.state = 2
@@ -113,7 +114,8 @@ function go (k) {
   if (k === 'mapview') setTimeout(() => { map.resize(); layoutMap() }, 0)
   if (k === 'library') renderDocs()
   if (k === 'dash' || k === 'recap') renderData()
-  if (k === 'camera') { renderCats(); setTimeout(layoutCam, 0); refreshLiveSnap() }
+  if (k === 'camera') { renderCats(); setTimeout(layoutCam, 0); refreshLiveSnap() } else { S.linkMark = null; if (S.revisit) S.revisit.capture = false }
+  Survey.camBanner()
   const el = $(k); if (el && k !== 'mapview') el.scrollTop = 0
 }
 const showTab = k => go({ map: 'mapview', maps: 'library', data: 'recap' }[k] || k)
@@ -129,6 +131,7 @@ function onBack () {
   if (S.tie) return endTie(false)
   if (S.placing) return endPlacing(false)
   if (S.measuring) return toggleMeasure()
+  if (S.polyRec) return A.polyCancel()
   if (page === 'camera') return go(prevPage === 'camera' || prevPage === 'start' ? 'mapview' : prevPage)
   if (page !== 'dash') return go('dash')
   const AP = Exporter.Native.plugin('App'); if (AP) AP.minimizeApp ? AP.minimizeApp() : AP.exitApp()
@@ -154,6 +157,7 @@ function onFix (f, src) {
   if (f.speed == null && prev) { const dt = (f.t - prev.t) / 1000; if (dt > 0) f.speed = Geo.dist(prev, f) / dt }
   if (prev && Geo.dist(prev, f) > 3 && (f.speed || 0) > 0.6) S.course = f.heading != null ? f.heading : Geo.bearing(prev, f)
   S.fix = f; S.gpsErr = null
+  Survey.onFix(f, prev)
   if (S.rec && S.rec.state === 1 && (src === 'bg' || !bgWatcher)) recordPoint(f)
   if (S.follow && map && page === 'mapview' && !S.tie && !S.placing && !(S.pdfLayer && !S.pdfLayer.geo)) map.setView(f.lat, f.lon, map.zoom < 14 ? 17 : null); else map && map.render()
   renderPanel(); headUpTick()
@@ -332,6 +336,7 @@ let hits = []
 function drawOverlay (g, m) {
   const sh = show(), geoView = !(S.pdfLayer && !S.pdfLayer.geo)
   g.lineJoin = g.lineCap = 'round'; hits = []
+  Survey.draw(g, m); g.lineJoin = g.lineCap = 'round'
   if (geoView && sh.track) for (const t of S.tracks) {
     if (t.points.length < 2) continue
     const live = t === S.rec
@@ -390,8 +395,9 @@ function drawOverlay (g, m) {
 function onMapTap (sx, sy, ll) {
   if (S.measuring) { S.mpts.push(ll); paintMeasure(); return }
   if (S.tie || S.placing) return
+  if (Survey.onTap(ll)) return
   const h = hits.slice().reverse().find(h => Math.hypot(h.x - sx, h.y - sy) < h.r)
-  if (h) h.kind === 'mark' ? markSheet(h.o) : photoSheet(h.o)
+  if (h) { if (S.revisit && S.revisit.uid === h.o.uid) return Survey.revisitSheet(S.revisit.kind, S.revisit.uid); h.kind === 'mark' ? markSheet(h.o) : photoSheet(h.o) } else Survey.onTapEmpty(ll)
 }
 function toggleMeasure () {
   S.measuring = !S.measuring; S.mpts = []
@@ -404,7 +410,7 @@ function paintMeasure () {
   if (!S.measuring) { msg.hidden = true; map.render(); return }
   const P = S.mpts, L = Geo.length(P), closed = P.length > 2 ? L + Geo.dist(P.at(-1), P[0]) : L
   msg.hidden = false
-  msg.innerHTML = '<b>' + (P.length < 2 ? 'Ketuk peta untuk menambah titik ukur' : P.length > 2 ? 'Luas ' + Geo.fmtArea(Geo.area(P)) + ' · keliling ' + Geo.fmtDist(closed) : 'Jarak ' + Geo.fmtDist(L)) + '</b><div class=row><button data-act="measureUndo">Urung</button><button data-act="measure">Selesai</button></div>'
+  msg.innerHTML = '<b>' + (P.length < 2 ? 'Ketuk peta untuk menambah titik ukur' : P.length > 2 ? 'Luas ' + Geo.fmtArea(Geo.area(P)) + ' · keliling ' + Geo.fmtDist(closed) : 'Jarak ' + Geo.fmtDist(L)) + '</b><div class=row><button data-act="measureUndo">Urung</button>' + (P.length > 2 ? '<button data-act="measureSave">Simpan area</button>' : '') + '<button data-act="measure">Selesai</button></div>'
   map.render()
 }
 function pointMenu (ll) {
@@ -422,7 +428,8 @@ function layersSheet () {
   sheet('Layer peta', '<label>Peta dasar</label><div class=bases>' + ['osm', 'sat', 'hyb'].map(k => '<button data-act="setBase" data-k="' + k + '" class="' + (k === cur || (P && !P.geo && k === S.baseBeforePdf) ? 'on' : '') + '"><img src="' + th[k] + '" alt="" loading=lazy>' + BASEMAPS[k].name + '</button>').join('') + '</div>' +
     (P ? '<label>Peta PDF: ' + esc(P.doc.name) + '</label><label class=row>Kepekatan<input type=range id=pdfOp min=0.2 max=1 step=0.05 value="' + P.opacity + '" style="width:55%"></label>' : '') +
     [['track', 'Jalur'], ['photos', 'Foto geotag'], ['marks', 'Titik lapangan'], ['acc', 'Lingkar akurasi GPS']].map(([k, t]) => '<label class="row line">' + t + '<input type=checkbox data-show="' + k + '"' + (sh[k] ? ' checked' : '') + '></label>').join('') +
-    '<button class=wide data-act="fitAll">Tampilkan semua data proyek</button><button class=wide data-act="offlineMenu">Simpan peta dasar untuk offline</button>')
+    Survey.layerSection() + '<button class=wide data-act="fitAll">Tampilkan semua data proyek</button><button class=wide data-act="offlineMenu">Simpan peta dasar untuk offline</button>')
+  Survey.bindLayerSection()
   $('sheet').querySelectorAll('[data-show]').forEach(c => { c.onchange = () => { sh[c.dataset.show] = c.checked; Prefs.set('show', sh); map.render() } })
   if ($('pdfOp')) $('pdfOp').oninput = e => { P.opacity = +e.target.value; Prefs.set('pdfOp', P.opacity); map.render() }
 }
@@ -452,7 +459,9 @@ function renderPanel () {
   $('cnt').textContent = (t ? t.points.length + ' titik GPS · ' : '') + S.photos.length + ' foto · ' + S.marks.length + ' titik'
   let info = S.gpsErr || (f ? fmtCoord(f.lat, f.lon) + ' · ±' + Math.round(f.acc) + ' m' + (f.alt != null ? ' · ▲ ' + Math.round(f.alt) + ' m' : '') + ' · WGS 84' : 'Menunggu posisi GPS… Pastikan Lokasi HP aktif dan berada di area terbuka.')
   if (S.nav && f) info = '➤ ' + S.nav.name + ': ' + Geo.fmtDist(Geo.dist(f, S.nav)) + ' arah ' + Math.round(Geo.bearing(f, S.nav)) + '° · ketuk untuk berhenti'
-  $('info').textContent = info
+  const extra = Survey.panelInfo(); if (extra) info = extra + ' · ' + info
+  $('info').textContent = info; $('info').classList.toggle('mock', Survey.isMock())
+  if (Survey.isMock()) { $('gpsChip').textContent = '⚠ GPS palsu?'; $('gpsChip').className = 'bad'; $('camGps').textContent = '⚠ GPS palsu?'; $('camGps').className = 'bad' }
   if (page === 'camera') updateLiveStamp()
   if ($('gpsBody')) fillGps()
 }
@@ -473,7 +482,7 @@ function markForm (mk, pos) {
   sheet(isNew ? 'Titik baru' : 'Ubah titik', '<div class=kv><span>Koordinat</span><b id=mkC>' + fmtCoord(mk.lat, mk.lon) + '</b></div><div class=kv><span>Akurasi</span><b id=mkA>' + (mk.acc != null ? '±' + mk.acc.toFixed(1) + ' m' : 'dipilih di peta') + '</b></div>' +
     (isNew && pos.acc != null ? '<button class=wide id=mkAvg>Rata-ratakan GPS 15 detik</button>' : '') +
     '<label>Nama<input id=mkName value="' + esc(mk.name) + '" maxlength=40></label><label>Kategori<input id=mkCat value="' + esc(mk.cat) + '" list=mkCats placeholder="mis. Batas, Patok, Sumber air" maxlength=40></label><datalist id=mkCats>' + [...new Set(S.marks.map(m => m.cat).filter(Boolean))].map(c => '<option value="' + esc(c) + '">').join('') + '</datalist>' +
-    '<label>Catatan<textarea id=mkNote rows=2 maxlength=254>' + esc(mk.note) + '</textarea></label><button class="wide primary" id=mkSave>Simpan titik</button>')
+    Survey.markFormFields(mk) + '<label>Catatan<textarea id=mkNote rows=2 maxlength=254>' + esc(mk.note) + '</textarea></label><button class="wide primary" id=mkSave>Simpan titik</button>')
   if ($('mkAvg')) $('mkAvg').onclick = async e => {
     const b = e.target; b.disabled = true; const got = []; const t0 = Date.now()
     while (Date.now() - t0 < 15000) { await new Promise(r => setTimeout(r, 1000)); if (!b.isConnected) return; if (S.fix && Date.now() - S.fix.t < 3000) got.push({ ...S.fix }); b.textContent = 'Merata-ratakan… ' + Math.round((Date.now() - t0) / 1000) + ' dtk · ' + got.length + ' fix' }
@@ -487,7 +496,8 @@ function markForm (mk, pos) {
     b.textContent = 'Selesai dirata-ratakan'
   }
   $('mkSave').onclick = async () => {
-    mk.name = $('mkName').value.trim() || mk.name; mk.cat = $('mkCat').value.trim(); mk.note = $('mkNote').value.trim()
+    if (isNew && !Survey.mockGuard()) return
+    mk.name = $('mkName').value.trim() || mk.name; mk.cat = $('mkCat').value.trim(); mk.note = $('mkNote').value.trim(); Survey.markFormRead(mk)
     mk.id = await DB.put('marks', mk); if (isNew) S.marks.push(mk)
     closeSheet(); renderData(); renderPanel(); map.render(); toast('Titik ' + mk.name + ' tersimpan')
   }
@@ -495,7 +505,8 @@ function markForm (mk, pos) {
 function markSheet (mk) {
   const d = S.fix ? Geo.dist(S.fix, mk) : null
   sheet(esc(mk.name), [['Kategori', esc(mk.cat || '—')], ['Koordinat', fmtCoord(mk.lat, mk.lon)], ['Akurasi', mk.acc != null ? '±' + mk.acc.toFixed(1) + ' m' + (mk.nAvg > 1 ? ' · rata-rata ' + mk.nAvg : '') : '—'], ['Waktu', new Date(mk.epoch).toLocaleString('id-ID')], ['Dari posisi saya', d != null ? Geo.fmtDist(d) + ' · ' + Math.round(Geo.bearing(S.fix, mk)) + '°' : '—'], ['Catatan', esc(mk.note || '—')]].map(([a, b]) => '<div class=kv><span>' + a + '</span><b>' + b + '</b></div>').join('') +
-    '<button class="wide primary" id=mkNav>Navigasi ke titik ini</button><button class=wide id=mkShow>Lihat di peta</button><button class=wide id=mkEdit>Ubah</button><button class="wide danger" id=mkDel>Hapus</button>')
+    Survey.markExtras(mk) + '<button class="wide primary" id=mkNav>Navigasi ke titik ini</button><button class=wide id=mkShow>Lihat di peta</button><button class=wide id=mkEdit>Ubah</button><button class="wide danger" id=mkDel>Hapus</button>')
+  Survey.bindHistory()
   $('mkNav').onclick = () => { S.nav = mk; closeSheet(); showTab('map'); renderPanel(); map.fitBounds(S.fix ? [S.fix, mk] : [mk]); S.follow = false }
   $('mkShow').onclick = () => { closeSheet(); showTab('map'); S.follow = false; map.setView(mk.lat, mk.lon, Math.max(map.zoom, 17)) }
   $('mkEdit').onclick = () => markForm(mk)
@@ -623,7 +634,8 @@ async function savePhoto (src, pos, extra = {}) {
   // potret peta dasar inset saat memotret ikut disimpan, jadi foto ekspor tetap punya peta walau nanti offline
   const o = Stamp.pref
   if (liveSnap && p.lat != null && liveSnap.base === Stamp.insetBase() && liveSnap.span >= 800 / o.insetZoom && Geo.dist(liveSnap, p) < liveSnap.span * 0.2) p.snap = { data: liveSnap.canvas.toDataURL('image/jpeg', 0.82), lat: liveSnap.lat, lon: liveSnap.lon, span: liveSnap.span, base: liveSnap.base }
-  p.code = nextCode(p.i)
+  p.code = nextCode(p.i); p.uid = Survey.newUid(); p.status = 'Hidup'; if (Survey.isMock()) p.mock = true
+  if (S.linkMark && extra.src !== 'galeri') p.markUid = S.linkMark
   S.photos.push(p)
   p.blob = new Blob([Exif.write(j.bytes, exifTags(p))], { type: 'image/jpeg' })
   await DB.put('photos', p)
@@ -652,16 +664,19 @@ async function snap () {
   const age = (Date.now() - f.t) / 1000
   if (age > 30) return toast('Posisi GPS terakhir ' + Math.round(age) + ' detik lalu, bisa sudah bergeser. Tunggu GPS baru (cari tempat lebih terbuka), lalu jepret.', 5000)
   if (!stream) return toast('Kamera belum siap')
+  if (!Survey.mockGuard()) return
   btn.classList.add('busy')
   try {
     let src = null
     $('frame').animate([{ opacity: 0.15 }, { opacity: 1 }], 280)
     if (imgCap) { try { src = await imgCap.takePhoto(photoMax || undefined) } catch (e) { try { src = await imgCap.takePhoto() } catch (e2) { console.warn('takePhoto', e2) } } }
     if (!src) { const v = $('video'), c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0); src = c }
-    const p = await savePhoto(await cropToFrame(src), { ...f, heading: camHeading() })
+    const img = await cropToFrame(src)
+    if (await Survey.onSnap(img, f)) return
+    const p = await savePhoto(img, { ...f, heading: camHeading() })
     toGallery(p)
     toast(codeOf(p) + ' · ' + cats.cats[p.i] + ' tersimpan' + (f.acc > 15 ? ' (akurasi ±' + Math.round(f.acc) + ' m)' : ''))
-    if (S.proj.fields && S.proj.fields.length) photoSheet(p, true)
+    if (Survey.photoFieldsOf().length) photoSheet(p, true)
   } catch (e) { errStore(e) } finally { btn.classList.remove('busy') }
 }
 $('galleryFile').onchange = async e => {
@@ -699,13 +714,13 @@ async function endPlacing (ok) {
 }
 
 function photoSheet (p, afterSnap = false) {
-  let url = URL.createObjectURL(p.blob), stampUrl = null; const fields = S.proj.fields || []
+  let url = URL.createObjectURL(p.blob), stampUrl = null; const fields = Survey.photoFieldsOf()
   sheet(esc(cats.cats[p.i]) + ' · ' + codeOf(p), '<div class=phWrap><img class=photoBig id=phImg data-n="' + p.n + '" src="' + url + '" alt=""><button id=phToggle hidden>Foto asli</button></div>' +
     [['Koordinat', p.lat != null ? fmtCoord(p.lat, p.lon) : 'belum ada'], ['Akurasi', p.acc != null ? '±' + Math.round(p.acc) + ' m' : '—'], ['Waktu', new Date(p.epoch).toLocaleString('id-ID')], ['Sumber', p.src || 'kamera']].map(([a, b]) => '<div class=kv><span>' + a + '</span><b>' + b + '</b></div>').join('') +
-    '<label>Jenis<select id=phCat>' + cats.cats.map((c, i) => '<option value="' + i + '"' + (i === p.i ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></label>' +
+    '<label>Jenis<select id=phCat>' + cats.cats.map((c, i) => '<option value="' + i + '"' + (i === p.i ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></label>' + Survey.photoExtras(p) +
     fields.map((f, k) => '<label>' + esc(f.name) + (f.type === 'choice' ? '<select data-fx="' + k + '"><option value=""></option>' + (f.options || []).map(o => '<option' + ((p.extra || {})[f.name] === o ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>' : '<input data-fx="' + k + '" ' + (f.type === 'number' ? 'type=number step=any inputmode=decimal' : '') + ' value="' + esc((p.extra || {})[f.name] ?? '') + '">') + '</label>').join('') +
     '<label>Catatan<textarea id=phNote rows=2 maxlength=254>' + esc(p.note || '') + '</textarea></label><button class="wide primary" id=phSave>' + (afterSnap ? 'Simpan & lanjut memotret' : 'Simpan') + '</button>' +
-    (afterSnap ? '' : '<button class=wide id=phMap>Lihat di peta</button><button class=wide id=phShare>Bagikan foto</button><button class="wide danger" id=phDel>Hapus foto</button>'), { onClose: () => { URL.revokeObjectURL(url); stampUrl && URL.revokeObjectURL(stampUrl) } })
+    (afterSnap ? '' : Survey.photoHistory(p) + '<button class=wide id=phMap>Lihat di peta</button><button class=wide id=phShare>Bagikan foto</button><button class="wide danger" id=phDel>Hapus foto</button>') + (p.lowres ? '<p class=muted>Foto ini versi kecil (dipulihkan dari cadangan tanpa foto).</p>' : ''), { onClose: () => { URL.revokeObjectURL(url); stampUrl && URL.revokeObjectURL(stampUrl) } })
   // tampilkan foto dengan info geotag (seperti di kamera & hasil ekspor); tombol untuk melihat foto asli
   ;(async () => {
     try {
@@ -718,11 +733,12 @@ function photoSheet (p, afterSnap = false) {
   })()
   $('phSave').onclick = async () => {
     if (p.i !== +$('phCat').value) { p.i = +$('phCat').value; p.code = null; p.code = nextCode(p.i); codeVer++ }
-    p.i = +$('phCat').value; p.note = $('phNote').value.trim(); p.extra = p.extra || {}
+    p.i = +$('phCat').value; p.note = $('phNote').value.trim(); p.extra = p.extra || {}; Survey.photoSave(p)
     $('sheet').querySelectorAll('[data-fx]').forEach(el => { p.extra[fields[+el.dataset.fx].name] = el.type === 'number' ? (el.value === '' ? '' : +el.value) : el.value })
     const { url: _, ...rec } = p; await DB.put('photos', rec); closeSheet(); renderCats(); renderData(); map.render(); toast('Disimpan')
   }
   if (afterSnap) return
+  Survey.bindHistory()
   $('phMap').onclick = () => { if (p.lat == null) return toast('Foto belum punya lokasi'); closeSheet(); showTab('map'); S.follow = false; map.setView(p.lat, p.lon, Math.max(map.zoom, 18)) }
   $('phShare').onclick = async () => Exporter.saveFile(codeOf(p) + '.jpg', await photoBytes(p), 'image/jpeg')
   $('phDel').onclick = async () => { if (!await ask('Hapus foto?', codeOf(p) + ' akan dihapus permanen dari HP.', 'Hapus', true)) return; await DB.del('photos', p.n); S.photos.splice(S.photos.indexOf(p), 1); codeVer++; renderData(); renderCats(); map.render() }
@@ -867,8 +883,11 @@ function renderData () {
   $('dashMarks').textContent = S.marks.length ? S.marks.length + ' titik · ' + [...new Set(S.marks.map(m => m.cat).filter(Boolean))].slice(0, 3).join(', ') : 'Patok, batas, sumber air…'
   $('dashPhotos').textContent = n ? n + ' foto · ' + cats.cats.filter((c, i) => S.photos.some(p => p.i === i)).length + ' jenis' : 'Foto berkoordinat per jenis'
   $('rTracks').textContent = S.tracks.length + ' jalur · ' + Geo.fmtDist(tot); $('rMarks').textContent = S.marks.length + ' titik'; $('rPhotos').textContent = n + ' foto' + (S.photos.some(p => p.lat == null) ? ' · ada foto tanpa lokasi' : '')
-  const has = S.tracks.some(t => t.points.length > 1) || S.marks.length || S.photos.some(p => p.lat != null)
-  document.querySelectorAll('#recap [data-ex]').forEach(b => { b.disabled = ['csv', 'xlsx', 'pdf', 'cat'].includes(b.dataset.ex) ? !(n || (['csv', 'xlsx'].includes(b.dataset.ex) && S.marks.length)) : !has })
+  const has = S.tracks.some(t => t.points.length > 1) || S.marks.length || S.photos.some(p => p.lat != null) || Survey.hasData()
+  Survey.renderBackupNote()
+  const trs = S.photos.filter(p => p.lat != null); if ($('dashMon')) { const st = trs.reduce((c, p) => { c[Survey.statusOf(p)]++; return c }, { Hidup: 0, Merana: 0, Mati: 0, Hilang: 0 }); $('dashMon').textContent = trs.length ? trs.length + ' tanaman · hidup ' + Math.round(100 * (st.Hidup + st.Merana) / trs.length) + '% · ' + S.visits.length + ' kunjungan' : 'Cek ulang kondisi tanaman, persen tumbuh' }
+  if ($('dashArea')) $('dashArea').textContent = (S.polys.length || S.plots.length) ? S.polys.length + ' area · ' + S.plots.length + ' plot contoh' : 'Rekam batas area, plot contoh kerapatan'
+  document.querySelectorAll('#recap [data-ex]').forEach(b => { b.disabled = ['csv', 'pdf', 'cat'].includes(b.dataset.ex) ? !(n || (b.dataset.ex === 'csv' && S.marks.length)) : !has })
   $('tip').textContent = has ? 'Info geotag pada foto: ' + (S.set.stampOn ? 'aktif' : 'nonaktif') + ' · file tersimpan di Documents/ImpactGeo' : 'Rekam jalur, tandai titik, atau ambil foto untuk mengaktifkan ekspor.'
   $('count').textContent = n
 }
@@ -924,14 +943,15 @@ function projectForm (p) {
 }
 function fieldsSheet () {
   const F = S.proj.fields = S.proj.fields || []
-  sheet('Kolom atribut tambahan', '<p class=muted>Diisi setelah memotret dan ikut ke atribut SHP/CSV. Contoh: TINGGI_CM, DIAMETER, KONDISI.</p>' + (F.map((f, i) => '<div class="row line" style="display:flex;justify-content:space-between;align-items:center"><span><b>' + esc(f.name) + '</b> · ' + ({ text: 'teks', number: 'angka', choice: 'pilihan: ' + esc((f.options || []).join(', ')) }[f.type]) + '</span><button data-fdel="' + i + '">Hapus</button></div>').join('') || '<p class=muted>Belum ada.</p>') +
-    '<label>Nama kolom<input id=fName maxlength=10 placeholder="mis. KONDISI"></label><label>Jenis<select id=fType><option value=text>Teks</option><option value=number>Angka</option><option value=choice>Pilihan</option></select></label><label id=fOptL hidden>Pilihan (pisahkan dengan koma)<input id=fOpt placeholder="Hidup, Merana, Mati"></label><button class="wide primary" id=fAdd>＋ Tambah kolom</button>')
+  const FOR = { photo: 'titik foto', mark: 'titik lapangan', both: 'foto & titik' }
+  sheet('Kolom atribut tambahan', '<p class=muted>Diisi saat memotret / menandai titik dan ikut ke atribut SHP, Excel, CSV. Contoh: TINGGI_CM, DIAMETER, PEMILIK.</p>' + (F.map((f, i) => '<div class="row line" style="display:flex;justify-content:space-between;align-items:center"><span><b>' + esc(f.name) + '</b> · ' + ({ text: 'teks', number: 'angka', choice: 'pilihan: ' + esc((f.options || []).join(', ')) }[f.type]) + '<br><small>untuk ' + FOR[f.for || 'photo'] + '</small></span><button data-fdel="' + i + '">Hapus</button></div>').join('') || '<p class=muted>Belum ada.</p>') +
+    '<label>Nama kolom<input id=fName maxlength=10 placeholder="mis. PEMILIK"></label><label>Berlaku untuk<select id=fFor><option value=photo>Titik foto</option><option value=mark>Titik lapangan</option><option value=both>Keduanya</option></select></label><label>Jenis<select id=fType><option value=text>Teks</option><option value=number>Angka</option><option value=choice>Pilihan</option></select></label><label id=fOptL hidden>Pilihan (pisahkan dengan koma)<input id=fOpt placeholder="Hidup, Merana, Mati"></label><button class="wide primary" id=fAdd>＋ Tambah kolom</button>')
   $('fType').onchange = () => { $('fOptL').hidden = $('fType').value !== 'choice' }
   $('sheet').querySelectorAll('[data-fdel]').forEach(b => { b.onclick = async () => { F.splice(+b.dataset.fdel, 1); await DB.put('projects', S.proj); fieldsSheet() } })
   $('fAdd').onclick = async () => {
     const name = $('fName').value.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_'); if (!name) return toast('Isi nama kolom')
     if (F.some(f => f.name === name)) return toast('Nama kolom sudah ada')
-    F.push({ name, type: $('fType').value, options: $('fType').value === 'choice' ? $('fOpt').value.split(',').map(s => s.trim()).filter(Boolean) : [] })
+    F.push({ name, for: $('fFor').value, type: $('fType').value, options: $('fType').value === 'choice' ? $('fOpt').value.split(',').map(s => s.trim()).filter(Boolean) : [] })
     await DB.put('projects', S.proj); fieldsSheet(); renderData()
   }
 }
@@ -942,20 +962,21 @@ function settingsSheet () {
     '<label class="row line">Batas akurasi tracking<select id=sAcc><option value=20>20 m</option><option value=30>30 m</option><option value=50>50 m</option><option value=100>100 m</option></select></label>' +
     '<label class="row line">Jarak minimal antar titik jalur<select id=sDist><option value=1>1 m</option><option value=3>3 m</option><option value=5>5 m</option><option value=10>10 m</option></select></label>' +
     '<label class="row line">Huruf besar<input type=checkbox id=sBig' + (s.big ? ' checked' : '') + '></label><label class="row line">Pasang info geotag pada foto ekspor<input type=checkbox id=sStamp' + (s.stampOn ? ' checked' : '') + '></label><label class="row line">Simpan salinan foto ke Galeri HP<input type=checkbox id=sGal' + (s.toGallery ? ' checked' : '') + '></label>' +
-    '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.2</p>')
+    '<label class="row line">Cadangan otomatis harian<input type=checkbox id=sAuto' + (s.autoBackup ? ' checked' : '') + '></label><label class="row line">Sertakan foto di cadangan otomatis<input type=checkbox id=sAutoPh' + (s.autoPhotos ? ' checked' : '') + '></label><label class="row line">Tolak foto & titik saat GPS palsu terdeteksi<input type=checkbox id=sMock' + (s.blockMock ? ' checked' : '') + '></label>' +
+    '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.3</p>')
   $('sFmt').value = s.coordFmt; $('sAcc').value = s.accLimit; $('sDist').value = s.minDist
-  $('sSave').onclick = () => { s.staff = $('sStaff').value.trim(); s.coordFmt = $('sFmt').value; s.accLimit = +$('sAcc').value; s.minDist = +$('sDist').value; s.big = $('sBig').checked; s.stampOn = $('sStamp').checked; s.toGallery = $('sGal').checked; saveSet(); closeSheet(); renderPanel(); renderData(); toast('Pengaturan disimpan') }
+  $('sSave').onclick = () => { s.staff = $('sStaff').value.trim(); s.coordFmt = $('sFmt').value; s.accLimit = +$('sAcc').value; s.minDist = +$('sDist').value; s.big = $('sBig').checked; s.stampOn = $('sStamp').checked; s.toGallery = $('sGal').checked; s.autoBackup = $('sAuto').checked; s.autoPhotos = $('sAutoPh').checked; s.blockMock = $('sMock').checked; saveSet(); closeSheet(); renderPanel(); renderData(); toast('Pengaturan disimpan') }
   $('sStampCfg').onclick = () => geotagSettings(); $('sCats').onclick = setupCats; $('sHelp').onclick = helpSheet
 }
 function helpSheet () {
-  sheet('Panduan singkat', '<p><b>Peta & Tracking</b> · Tekan Mulai tracking. Rekaman tetap berjalan saat layar mati (ada notifikasi). Tarik panel bawah untuk memperluas peta, putar peta dengan dua jari, ketuk kompas untuk kembali ke utara. Tombol Layer: OSM / Satelit, kepekatan PDF, simpan peta offline. Tahan lama di peta untuk menandai titik.</p><p><b>Titik</b> · Menandai lokasi dengan nama, kategori, catatan; bisa dirata-ratakan 15 detik.</p><p><b>Geotag</b> · Pilih jenis, tekan tombol putih. Info geotag (koordinat, waktu, kompas, peta inset) tampil langsung di kamera dan terpasang di foto. HP dimiringkan = foto mendatar. Ikon galeri membaca lokasi dari foto lama.</p><p><b>Titik Foto</b> · Daftar semua foto beserta koordinatnya; ketuk ⌖ untuk melihat lokasinya di peta.</p><p><b>Peta PDF</b> · Impor PDF/GeoPDF. GeoPDF langsung menampilkan posisi Anda; PDF biasa bisa diikat ke 2–4 titik koordinat.</p><p><b>Hasil</b> · Ekspor SHP, KMZ, Excel, GPX, GeoJSON, CSV, laporan PDF; cadangan; pengaturan. Panduan membuka di ArcGIS ada di file BACA.txt dalam ZIP.</p>')
+  sheet('Panduan singkat', '<p><b>Peta & Tracking</b> · Tekan Mulai tracking. Rekaman tetap berjalan saat layar mati. Tarik panel bawah, putar peta dengan dua jari, ketuk kompas untuk kembali ke utara. Layer: OSM / Satelit, layer batas (KML, SHP, GeoJSON, GPX), peta offline.</p><p><b>Area & Plot</b> · Tombol "Area / Plot": rekam batas area sambil berjalan atau ketuk sudutnya di peta (luas dalam ha), dan buat plot contoh lingkaran/persegi untuk menghitung kerapatan dan persen hidup.</p><p><b>Titik</b> · Tandai lokasi dengan nama, kategori, kolom tambahan, foto, dan kunjungan ulang.</p><p><b>Geotag</b> · Pilih jenis, tekan tombol putih. Info geotag tampil langsung di kamera dan terpasang di foto. HP dimiringkan = foto mendatar.</p><p><b>Monitoring</b> · Buka tanaman (titik foto) lalu "Kunjungi ulang": pilih Hidup / Merana / Mati / Hilang, isi tinggi, ambil foto kunjungan. Rekap persen tumbuh per blok dan per jenis ada di Hasil.</p><p><b>Peta PDF</b> · Impor PDF/GeoPDF; PDF biasa bisa diikat ke 2–4 titik koordinat.</p><p><b>Hasil</b> · Ekspor SHP, KMZ, Excel, GPX, GeoJSON, CSV, laporan PDF. Cadangan otomatis harian, dan gabungkan cadangan petugas lain ke satu proyek tanpa duplikat.</p>')
 }
 
 // ================= Ekspor =================
 function exportData (sel = {}) {
   const c = ctx()
-  const photos = S.photos.filter(p => p.lat != null && (sel.cat == null || p.i === sel.cat)).map(p => ({ ...p, code: codeOf(p), cat: cats.cats[p.i], kode: cats.codes[p.i] }))
-  const marks = sel.cat == null ? S.marks : []
+  const photos = S.photos.filter(p => p.lat != null && (sel.cat == null || p.i === sel.cat)).map(p => ({ ...Survey.enrichPhoto(p), code: codeOf(p), cat: cats.cats[p.i], kode: cats.codes[p.i] }))
+  const marks = sel.cat == null ? S.marks.map(Survey.enrichMark) : []
   const tracks = sel.cat == null ? S.tracks.filter(t => t.points.length > 1).map(t => ({ ...t, activeMs: activeMs(t), ctx: c })) : []
   return { c, photos, marks, tracks, title: c.project + (c.block ? ' ' + c.block : ''), rowsPhoto: photos.map(p => Exporter.photoRow(p, c)), rowsMark: marks.map(m => Exporter.markRow(m, c)) }
 }
@@ -981,10 +1002,10 @@ async function busy (label, fn) {
   try { await fn(prog); closeSheet() } catch (e) { console.error(e); if (d.open) $('bt').textContent = 'Gagal: ' + (e && e.message || e); else toast('Gagal: ' + (e && e.message || e), 6000) }
 }
 async function addPhotos (z, photos, prog, dir = 'foto/') { for (let k = 0; k < photos.length; k++) { z.add(dir + photos[k].code + '.jpg', await photoBytes(photos[k]), true); prog(k + 1, photos.length, 'Foto ' + (k + 1) + ' / ' + photos.length) } }
-function readme (E) { return 'ImpactGeo Studio 3.2\r\nProyek: ' + E.c.project + '\r\nBlok: ' + (E.c.block || '-') + '\r\nPetugas: ' + (E.c.staff || '-') + '\r\nDibuat: ' + Exporter.isoLocal(Date.now()) + '\r\nSistem koordinat: WGS 84 (EPSG:4326); kolom X_UTM/Y_UTM dalam zona UTM masing-masing.\r\n\r\nTitik_Foto.shp      lokasi foto geotag (kolom FOTO = alamat foto relatif)\r\nTitik_Lapangan.shp  titik yang ditandai\r\nJalur_Tracking.shp  jalur GPS\r\nfoto/               foto JPG ber-EXIF GPS (WGS 84)\r\n\r\nMEMBUKA DI ArcGIS Pro\r\n1. Ekstrak ZIP ini dulu (jangan dibuka langsung dari dalam ZIP).\r\n2. Cara A - langsung dari foto: Analysis > Tools > cari "GeoTagged Photos To Points".\r\n   Input Folder = folder foto, centang Add Photos As Attachments, Run.\r\n   Hasilnya titik per foto (kolom Path, Name, DateTime, Direction) dan fotonya muncul di popup.\r\n3. Cara B - dengan atribut lengkap: Add Data > Titik_Foto.shp (proyeksi sudah ada di .prj).\r\n   Kolom FOTO berisi alamat foto relatif, misalnya foto/MRN-0001.jpg.\r\n\r\nQGIS: Processing > Import Geotagged Photos, atau tambahkan Titik_Foto.shp.\r\n' }
+function readme (E) { return 'ImpactGeo Studio 3.3\r\nProyek: ' + E.c.project + '\r\nBlok: ' + (E.c.block || '-') + '\r\nPetugas: ' + (E.c.staff || '-') + '\r\nDibuat: ' + Exporter.isoLocal(Date.now()) + '\r\nSistem koordinat: WGS 84 (EPSG:4326); kolom X_UTM/Y_UTM dalam zona UTM masing-masing.\r\n\r\nTitik_Foto.shp      lokasi foto geotag (kolom FOTO = alamat foto relatif)\r\nTitik_Lapangan.shp  titik yang ditandai\r\nJalur_Tracking.shp  jalur GPS\r\nArea_Poligon.shp    area yang direkam (luas ha, keliling)\r\nPlot_Contoh.shp     plot contoh (kerapatan, persen hidup)\r\nKunjungan.shp       kunjungan ulang / monitoring (status, tinggi)\r\nfoto_kunjungan/     foto kunjungan ulang (paket lengkap)\r\n*_Tabel.xlsx        semua tabel + Rekap_Blok, Rekap_Jenis (persen tumbuh)\r\nfoto/               foto JPG ber-EXIF GPS (WGS 84)\r\n\r\nMEMBUKA DI ArcGIS Pro\r\n1. Ekstrak ZIP ini dulu (jangan dibuka langsung dari dalam ZIP).\r\n2. Cara A - langsung dari foto: Analysis > Tools > cari "GeoTagged Photos To Points".\r\n   Input Folder = folder foto, centang Add Photos As Attachments, Run.\r\n   Hasilnya titik per foto (kolom Path, Name, DateTime, Direction) dan fotonya muncul di popup.\r\n3. Cara B - dengan atribut lengkap: Add Data > Titik_Foto.shp (proyeksi sudah ada di .prj).\r\n   Kolom FOTO berisi alamat foto relatif, misalnya foto/MRN-0001.jpg.\r\n\r\nQGIS: Processing > Import Geotagged Photos, atau tambahkan Titik_Foto.shp.\r\n' }
 async function kmz (E, prog, z0) {
   const z = z0 || Exporter.zipStream()
-  z.add('doc.kml', Exporter.buildKML({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark, withImages: true }))
+  z.add('doc.kml', Exporter.buildKML(kmlArgs(E)))
   await addPhotos(z, E.photos, prog)
   return z
 }
@@ -994,6 +1015,21 @@ async function reportPDF (E, prog) {
   const doc = await PDFDocument.create(), bold = await doc.embedFont(StandardFonts.HelveticaBold), reg = await doc.embedFont(StandardFonts.Helvetica)
   const clean = s => String(s ?? '').replace(/[^\x20-\x7E\u00A0-\u00FF]/g, '')
   const vio = rgb(0.29, 0.18, 0.62), gray = rgb(0.35, 0.36, 0.42)
+  // halaman rekap persen tumbuh (per blok & per jenis)
+  const T = Survey.recapRows(Survey.recapData())
+  if (T.blok.length) {
+    const page = doc.addPage([595, 842]); let y = 800
+    const line = (cells, xs, f = reg, sz = 10, col) => { cells.forEach((c, i) => page.drawText(clean(c).slice(0, i ? 14 : 34), { x: xs[i], y, size: sz, font: f, color: col })); y -= sz + 7 }
+    page.drawText('ImpactGeo  |  REKAP PERSEN TUMBUH', { x: 40, y, size: 10, font: bold, color: vio }); y -= 28
+    page.drawText(clean([E.c.project, E.c.block].filter(Boolean).join('  ·  ')), { x: 40, y, size: 16, font: bold }); y -= 18
+    page.drawText(clean('Per ' + Exporter.isoLocal(Date.now()).slice(0, 10) + ' · hidup = hidup + merana · status dari kunjungan terakhir'), { x: 40, y, size: 9.5, font: reg, color: gray }); y -= 26
+    const xs = [40, 250, 310, 360, 410, 460, 510]
+    line(['Blok', 'Pohon', 'Hidup', 'Merana', 'Mati', 'Hilang', '% hidup'], xs, bold, 10, gray)
+    for (const r of T.blok) { if (y < 120) break; line([r.BLOK, r.JML_POHON, r.HIDUP, r.MERANA, r.MATI, r.HILANG, r.PERSEN_HDP + '%'], xs) }
+    y -= 14; line(['Jenis', 'Pohon', 'Hidup', 'Merana', 'Mati', 'Hilang', '% hidup'], xs, bold, 10, gray)
+    for (const r of T.jenis) { if (y < 50) break; line([r.JENIS, r.JML_POHON, r.HIDUP, r.MERANA, r.MATI, r.HILANG, r.PERSEN_HDP + '%'], xs) }
+    page.drawText('CV. Impact Bumi Khatulistiwa', { x: 40, y: 24, size: 8.5, font: reg, color: gray })
+  }
   for (let k = 0; k < E.photos.length; k++) {
     const p = E.photos[k], r = E.rowsPhoto[k], page = doc.addPage([595, 842])
     const img = await doc.embedJpg(await photoBytes(p)), s = Math.min(515 / img.width, 470 / img.height)
@@ -1002,7 +1038,7 @@ async function reportPDF (E, prog) {
     page.drawText(clean([E.c.project, E.c.block].filter(Boolean).join('  ·  ')), { x: 40, y: 754, size: 11, font: reg, color: gray })
     page.drawImage(img, { x: (595 - img.width * s) / 2, y: 740 - img.height * s, width: img.width * s, height: img.height * s })
     let y = 740 - img.height * s - 26
-    const rows = [['Koordinat', r.LATITUDE.toFixed(7) + ', ' + r.LONGITUDE.toFixed(7)], ['DMS', r.KOORD_DMS], ['UTM ' + r.ZONA_UTM, 'X ' + r.X_UTM.toFixed(2) + '   Y ' + r.Y_UTM.toFixed(2)], ['Akurasi', r.AKURASI_M != null ? '± ' + r.AKURASI_M.toFixed(1) + ' m' : '-'], ['Elevasi', r.ELEVASI_M != null ? r.ELEVASI_M.toFixed(1) + ' m' : '-'], ['Waktu', r.WAKTU_ISO], ['Petugas', r.PETUGAS || '-'], ['Catatan', r.CATATAN || '-'], ...(E.c.fields || []).map(f => [f.name, String((p.extra || {})[f.name] ?? '-')])]
+    const rows = [['Koordinat', r.LATITUDE.toFixed(7) + ', ' + r.LONGITUDE.toFixed(7)], ['DMS', r.KOORD_DMS], ['UTM ' + r.ZONA_UTM, 'X ' + r.X_UTM.toFixed(2) + '   Y ' + r.Y_UTM.toFixed(2)], ['Akurasi', r.AKURASI_M != null ? '± ' + r.AKURASI_M.toFixed(1) + ' m' : '-'], ['Elevasi', r.ELEVASI_M != null ? r.ELEVASI_M.toFixed(1) + ' m' : '-'], ['Waktu', r.WAKTU_ISO], ['Petugas', r.PETUGAS || '-'], ['Blok', r.BLOK || '-'], ['Status', r.STATUS + (r.TGL_CEK ? ' (cek ' + r.TGL_CEK + ')' : '')], ['Catatan', r.CATATAN || '-'], ...(E.c.fields || []).map(f => [f.name, String((p.extra || {})[f.name] ?? '-')])]
     for (const [a, b] of rows) { if (y < 50) break; page.drawText(clean(a), { x: 40, y, size: 10.5, font: bold, color: gray }); page.drawText(clean(b).slice(0, 80), { x: 150, y, size: 10.5, font: reg }); y -= 17 }
     page.drawText(clean('CV. Impact Bumi Khatulistiwa  ·  ' + (k + 1) + ' / ' + E.photos.length), { x: 40, y: 24, size: 8.5, font: reg, color: gray })
     prog(k + 1, E.photos.length, 'Halaman ' + (k + 1) + ' / ' + E.photos.length)
@@ -1020,26 +1056,29 @@ function exportMenu () {
 function zipCategory (i) {
   return busy('ZIP ' + cats.cats[i], async prog => { const F = exportData({ cat: i }), z = Exporter.zipStream(); const shp = Exporter.shapefiles({ tracks: [], photos: F.photos, marks: [], ctx: F.c }); for (const [k, v] of Object.entries(shp)) z.add(k, v); z.add('rekap.csv', Exporter.csv(F.rowsPhoto)); await addPhotos(z, F.photos, prog); await Exporter.saveFile(fname('_' + Exporter.safeName(cats.cats[i]) + '.zip'), await z.end(), 'application/zip') })
 }
-const xlsxSheets = E => [{ name: 'Titik_Foto', rows: E.rowsPhoto }, { name: 'Titik_Lapangan', rows: E.rowsMark }, { name: 'Jalur_Tracking', rows: E.tracks.map(t => Exporter.trackRow(t)) }]
+const xlsxSheets = E => [{ name: 'Titik_Foto', rows: E.rowsPhoto }, { name: 'Titik_Lapangan', rows: E.rowsMark }, { name: 'Jalur_Tracking', rows: E.tracks.map(t => Exporter.trackRow(t)) }, ...Survey.xlsxSheets()]
+const kmlArgs = E => ({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark, withImages: true, extra: Survey.kmlFolders() })
+const geoArgs = E => ({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark, extraFeatures: Survey.geojsonFeatures() })
 async function doExport (kind) {
   const E = exportData()
   if (kind === 'cat') { sheet('ZIP foto per jenis', '<div class=opts>' + cats.cats.map((c, i) => { const n = S.photos.filter(p => p.i === i && p.lat != null).length; return n ? '<button data-ci="' + i + '">' + esc(c) + '<small>' + n + ' foto</small></button>' : '' }).join('') + '</div>'); $('sheet').querySelectorAll('[data-ci]').forEach(b => { b.onclick = () => zipCategory(+b.dataset.ci) }); return }
   if (kind === 'gpx') return busy('GPX', () => Exporter.saveFile(fname('.gpx'), Exporter.buildGPX({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks }), 'application/gpx+xml'))
-  if (kind === 'json') return busy('GeoJSON', () => Exporter.saveFile(fname('.geojson'), Exporter.buildGeoJSON({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark }), 'application/geo+json'))
+  if (kind === 'json') return busy('GeoJSON', () => Exporter.saveFile(fname('.geojson'), Exporter.buildGeoJSON(geoArgs(E)), 'application/geo+json'))
   if (kind === 'xlsx') return busy('Excel', async () => Exporter.saveFile(fname('_Tabel.xlsx'), await Exporter.xlsx(xlsxSheets(E)), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
   if (kind === 'csv') return busy('CSV', async () => { if (E.rowsPhoto.length) await Exporter.saveFile(fname('_Titik_Foto.csv'), Exporter.csv(E.rowsPhoto), 'text/csv', { share: !E.rowsMark.length }); if (E.rowsMark.length) await Exporter.saveFile(fname('_Titik_Lapangan.csv'), Exporter.csv(E.rowsMark), 'text/csv') })
   if (kind === 'pdf') return busy('Laporan PDF', async prog => Exporter.saveFile(fname('_Laporan_Foto.pdf'), await reportPDF(E, prog), 'application/pdf'))
   if (kind === 'kmz') return busy('KMZ', async prog => { const z = await kmz(E, prog); await Exporter.saveFile(fname('.kmz'), await z.end(), 'application/vnd.google-earth.kmz') })
   if (kind === 'shp' || kind === 'pkg') return busy(kind === 'shp' ? 'Shapefile' : 'Paket lengkap', async prog => {
-    const z = Exporter.zipStream(), shp = Exporter.shapefiles({ tracks: E.tracks, photos: E.photos, marks: E.marks, ctx: E.c })
+    const z = Exporter.zipStream(), shp = { ...Exporter.shapefiles({ tracks: E.tracks, photos: E.photos, marks: E.marks, ctx: E.c }), ...Survey.shapefiles() }
     for (const [k, v] of Object.entries(shp)) z.add(k, v)
     z.add('BACA.txt', readme(E))
     if (kind === 'pkg') {
       z.add(Exporter.safeName(E.title) + '.gpx', Exporter.buildGPX({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks }))
-      z.add(Exporter.safeName(E.title) + '.geojson', Exporter.buildGeoJSON({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark }))
+      z.add(Exporter.safeName(E.title) + '.geojson', Exporter.buildGeoJSON(geoArgs(E)))
       if (E.rowsPhoto.length) z.add('Titik_Foto.csv', Exporter.csv(E.rowsPhoto)); if (E.rowsMark.length) z.add('Titik_Lapangan.csv', Exporter.csv(E.rowsMark))
-      if (E.rowsPhoto.length || E.rowsMark.length) z.add(Exporter.safeName(E.title) + '_Tabel.xlsx', new Uint8Array(await (await Exporter.xlsx(xlsxSheets(E))).arrayBuffer()), true)
-      z.add(Exporter.safeName(E.title) + '.kml', Exporter.buildKML({ title: E.title, tracks: E.tracks, photos: E.photos, marks: E.marks, rowsPhoto: E.rowsPhoto, rowsMark: E.rowsMark, withImages: true }))
+      z.add(Exporter.safeName(E.title) + '_Tabel.xlsx', new Uint8Array(await (await Exporter.xlsx(xlsxSheets(E))).arrayBuffer()), true)
+      z.add(Exporter.safeName(E.title) + '.kml', Exporter.buildKML(kmlArgs(E)))
+      await Survey.addVisitPhotos(z)
     }
     await addPhotos(z, E.photos, prog)
     await Exporter.saveFile(fname(kind === 'shp' ? '_SHP.zip' : '_Paket.zip'), await z.end(), 'application/zip')
@@ -1048,37 +1087,22 @@ async function doExport (kind) {
 
 // ================= Cadangan =================
 function backupMenu () {
-  sheet('Cadangan', '<p class=muted>Simpan seluruh proyek (jalur, titik, foto asli, kolom tambahan) dalam satu file. Simpan di Drive atau laptop; pulihkan di HP mana pun.</p><button class="wide primary" id=bkMake>Buat file cadangan proyek ini</button><button class=wide id=bkRestore>Pulihkan dari file cadangan</button>')
-  $('bkMake').onclick = () => busy('Membuat cadangan', async prog => {
-    const z = Exporter.zipStream()
-    const data = { app: 'ImpactGeo', version: 3, created: Date.now(), project: S.proj, cats, tracks: S.tracks.map(t => ({ ...trackMeta(t), points: t.points.map(({ id, trackId, ...p }) => p) })), marks: S.marks, photos: S.photos.map(({ blob, url, ...p }) => p) }
-    z.add('data.json', JSON.stringify(data))
-    for (let k = 0; k < S.photos.length; k++) { z.add('foto/' + S.photos[k].n + '.jpg', new Uint8Array(await S.photos[k].blob.arrayBuffer()), true); prog(k + 1, S.photos.length) }
-    await Exporter.saveFile(Exporter.safeName(S.proj.name) + '_cadangan_' + today() + '.igeo.zip', await z.end(), 'application/zip')
+  sheet('Cadangan', Survey.backupMenuHTML())
+  const save = full => busy(full ? 'Membuat cadangan lengkap' : 'Membuat cadangan cepat', async prog => {
+    await Exporter.saveFile(Exporter.safeName(S.proj.name) + (full ? '_cadangan_' : '_cadangan_data_') + today() + '.igeo.zip', await Survey.buildBackup(full, prog), 'application/zip')
+    Survey.noteBackup(full)
   })
+  $('bkMake').onclick = () => save(true)
+  $('bkData').onclick = () => save(false)
   $('bkRestore').onclick = () => $('restoreFile').click()
+  $('bkMerge').onclick = () => $('mergeFile').click()
 }
-$('restoreFile').onchange = e => {
-  const file = e.target.files[0]; e.target.value = ''; if (!file) return
-  busy('Memulihkan', async prog => {
-    const files = fflate.unzipSync(new Uint8Array(await file.arrayBuffer()))
-    if (!files['data.json']) throw new Error('Bukan file cadangan ImpactGeo')
-    const D = JSON.parse(fflate.strFromU8(files['data.json']))
-    // jenis tanaman dari cadangan digabungkan
-    const map_ = (D.cats ? D.cats.cats : []).map((c, i) => { let j = cats.cats.indexOf(c); if (j < 0) { cats.cats.push(c); cats.codes.push(D.cats.codes[i]); cats.enabled.push(true); j = cats.cats.length - 1 } return j }); saveCats()
-    const { id, ...pj } = D.project; pj.name = pj.name + ' (pulihan)'; const pid = await DB.put('projects', pj)
-    for (const t of D.tracks || []) { const { id: _, points, ...tm } = t; tm.projectId = pid; if (tm.state === 1 || tm.state === 2) tm.state = 3; const tid = await DB.put('tracks', tm); await DB.putMany('points', points.map(p => ({ ...p, trackId: tid }))) }
-    for (const m of D.marks || []) { const { id: _, ...mm } = m; mm.projectId = pid; await DB.put('marks', mm) }
-    let n = Math.max(Prefs.get('maxN', 0), ...(await DB.all('photos')).map(p => p.n), 0)
-    const ph = D.photos || []
-    for (let k = 0; k < ph.length; k++) { const p = ph[k], bytes = files['foto/' + p.n + '.jpg']; if (!bytes) continue; const rec = { ...p, n: ++n, projectId: pid, i: map_[p.i] ?? p.i, blob: new Blob([bytes], { type: 'image/jpeg' }) }; await DB.put('photos', rec); prog(k + 1, ph.length) }
-    Prefs.set('maxN', n)
-    S.projects = await DB.all('projects'); await openProject(S.projects.find(p => p.id === pid)); toast('Proyek dipulihkan: ' + pj.name, 5000)
-  })
-}
+$('restoreFile').onchange = e => { const file = e.target.files[0]; e.target.value = ''; if (file) busy('Memulihkan', prog => Survey.restore(file, prog)) }
+$('mergeFile').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) busy('Menggabungkan data', prog => Survey.merge(fs, prog)) }
 
 // ================= Aksi =================
 const A = {
+  ...Survey.actions,
   closeSheet,
   layers: layersSheet, offlineMenu,
   setBase (b) { const k = b.dataset.k; if (S.pdfLayer && !S.pdfLayer.geo) { S.baseBeforePdf = k; Prefs.set('basemap', k); return layersSheet() } map.setBase(k); Prefs.set('basemap', k); $('attr').textContent = map.attribution; layersSheet() },
@@ -1135,7 +1159,8 @@ async function init () {
   saveSet()
   if (window.IG_BEFORE_INIT) { try { await window.IG_BEFORE_INIT() } catch (e) { console.error(e) } }
   initMap()
-  try { await loadProjects(); await loadDocs() } catch (e) { errStore(e) }
+  Survey.init()
+  try { await Survey.loadGlobal(); await loadProjects(); await loadDocs() } catch (e) { errStore(e) }
   try { const keys = await DB._tx('photos', 'readonly', os => os.getAllKeys()); Prefs.set('maxN', Math.max(Prefs.get('maxN', 0), 0, ...keys)) } catch {}
   startGPS(); renderDocs(); go('start')
   const ap = Prefs.get('activePdf', null); if (ap && S.docs.find(d => d.id === ap)) openDoc(ap)

@@ -1,4 +1,5 @@
-// Penyimpanan di perangkat (IndexedDB): proyek, jalur, titik GPS, foto, titik lapangan, peta PDF, tile offline.
+// Penyimpanan di perangkat (IndexedDB): proyek, jalur, titik GPS, foto, titik lapangan, peta PDF, tile offline,
+// layer batas, area poligon, plot contoh, kunjungan ulang.
 // Versi basis data baru memindahkan data ImpactGeo 2.0 secara otomatis.
 'use strict'
 ;(() => {
@@ -7,7 +8,7 @@ const DB = {
   open () {
     if (this._db) return Promise.resolve(this._db)
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open('impactgeo', 3)
+      const req = indexedDB.open('impactgeo', 4)
       req.onupgradeneeded = e => {
         const db = req.result, tx = req.transaction, old = e.oldVersion
         const ensure = (name, opts, idx = []) => {
@@ -22,6 +23,11 @@ const DB = {
         ensure('marks', { keyPath: 'id', autoIncrement: true }, ['projectId'])
         ensure('docs', { keyPath: 'id', autoIncrement: true })
         ensure('tiles', { keyPath: 'k' })
+        // 3.3: layer batas, area poligon, plot contoh, kunjungan ulang
+        ensure('layers', { keyPath: 'id', autoIncrement: true })
+        ensure('polys', { keyPath: 'id', autoIncrement: true }, ['projectId'])
+        ensure('plots', { keyPath: 'id', autoIncrement: true }, ['projectId'])
+        ensure('visits', { keyPath: 'id', autoIncrement: true }, ['projectId', 'ref'])
         if (old === 1) {
           // Migrasi 2.0: satu sesi → satu proyek + satu jalur
           let s = {}

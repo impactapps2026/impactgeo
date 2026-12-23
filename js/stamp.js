@@ -154,6 +154,11 @@ function drawInset (g, x, y, s, p, zoom, snap) {
   const S_ = typeof S !== 'undefined' ? S : null
   if (S_) {
     g.lineJoin = g.lineCap = 'round'
+    // batas blok (layer impor yang tampil) dan area rekaman
+    const hw = span / 2, B = [p.lon - hw / (111320 * cos), p.lat - hw / 110540, p.lon + hw / (111320 * cos), p.lat + hw / 110540]
+    const ringP = (path, r) => r.forEach((c, i) => i ? path.lineTo(X({ lon: c[0], lat: c[1] }), Y({ lon: c[0], lat: c[1] })) : path.moveTo(X({ lon: c[0], lat: c[1] }), Y({ lon: c[0], lat: c[1] })))
+    for (const L of S_.layers || []) { if (!L.visible) continue; for (const f of L.feats) { if (f.g === 'pt' || f.b[0] > B[2] || f.b[2] < B[0] || f.b[1] > B[3] || f.b[3] < B[1]) continue; const path = new Path2D(); for (const r of f.c) { ringP(path, r); if (f.g === 'pg') path.closePath() } g.strokeStyle = '#fff'; g.lineWidth = s * 0.02; g.stroke(path); g.strokeStyle = L.color || '#ff6d00'; g.lineWidth = s * 0.01; g.stroke(path) } }
+    for (const a of S_.polys || []) { const path = new Path2D(); a.pts.forEach((q, i) => i ? path.lineTo(X(q), Y(q)) : path.moveTo(X(q), Y(q))); path.closePath(); g.fillStyle = 'rgba(106,63,216,.12)'; g.fill(path); g.strokeStyle = '#6a3fd8'; g.lineWidth = s * 0.01; g.stroke(path) }
     for (const t of S_.tracks || []) { if (t.points.length < 2) continue; const path = new Path2D(); t.points.forEach((q, i) => i && !q.seg ? path.lineTo(X(q), Y(q)) : path.moveTo(X(q), Y(q))); for (const [c, w] of [['#fff', s * 0.028], ['#6a3fd8', s * 0.014]]) { g.strokeStyle = c; g.lineWidth = w; g.stroke(path) } }
     for (const m of S_.marks || []) { g.fillStyle = '#6a3fd8'; g.strokeStyle = '#fff'; g.lineWidth = s * 0.006; g.beginPath(); g.arc(X(m), Y(m), s * 0.02, 0, 7); g.fill(); g.stroke() }
   }

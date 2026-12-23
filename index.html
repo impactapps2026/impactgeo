@@ -15,7 +15,7 @@
 
   <!-- Layar pembuka -->
   <section class="page" id="start">
-    <label class="overline">MAPPING & GEOSPATIAL · 3.2</label>
+    <label class="overline">MAPPING & GEOSPATIAL · 3.3</label>
     <div class="start-mid">
       <img class="start-logo" src="img/logo.png" alt="Logo ImpactGeo">
       <h1>Impact<span>Geo</span></h1>
@@ -45,6 +45,9 @@
       <button class="navrow" data-go="library"><span>Peta saya<small>PDF & GeoPDF · posisi GPS di atas peta</small></span><b>›</b></button>
       <button class="navrow" data-act="marksSheet"><span>Titik lapangan<small id="dashMarks">Patok, batas, sumber air…</small></span><b>›</b></button>
       <button class="navrow" data-act="album"><span>Titik Foto<small id="dashPhotos">Foto berkoordinat per jenis</small></span><b>›</b></button>
+      <button class="navrow" data-act="monitor"><span>Monitoring tanaman<small id="dashMon">Cek ulang kondisi tanaman, persen tumbuh</small></span><b>›</b></button>
+      <button class="navrow" data-act="areasSheet"><span>Area & plot contoh<small id="dashArea">Rekam batas area, plot contoh kerapatan</small></span><b>›</b></button>
+      <div class="bknote" id="bkNote" hidden></div>
       <div class="notice">Semua data tersimpan otomatis di HP. Buat cadangan atau ekspor hasil secara berkala.</div>
     </div>
   </section>
@@ -74,7 +77,7 @@
       <div class="stats"><div><small>Jarak</small><b id="dist">0 m</b></div><div><small>Durasi aktif</small><b id="duration">00:00:00</b></div><div><small>Kecepatan</small><b id="speed">0 km/j</b></div></div>
       <div id="info" data-act="gpsInfo">Menunggu posisi GPS…</div>
       <div id="actions" class="btns"></div>
-      <div class="btns"><button data-act="addMark"><svg viewBox="0 0 24 24"><path d="M12 22s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>Tambah titik</button></div>
+      <div class="btns"><button data-act="addMark"><svg viewBox="0 0 24 24"><path d="M12 22s7-7 7-12a7 7 0 0 0-14 0c0 5 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>Tambah titik</button><button data-act="addMenu"><svg viewBox="0 0 24 24"><path d="M4 7l8-4 8 4v10l-8 4-8-4z"/><path d="M12 8v8M8 12h8"/></svg>Area / Plot</button></div>
     </section>
   </section>
 
@@ -102,6 +105,7 @@
         <div class="side"><button class="ic" data-act="flip" aria-label="Balik kamera"><svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 0 1 14-3l2 2M20 15a8 8 0 0 1-14 3l-2-2"/><path d="M20 4v4h-4M4 20v-4h4"/></svg></button><button class="ic" data-act="gallery" aria-label="Impor dari galeri"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 9"/></svg></button></div>
       </footer>
     </div>
+    <div id="camLink" hidden></div>
     <input hidden type="file" id="galleryFile" accept="image/jpeg,image/*" multiple>
   </section>
 
@@ -113,7 +117,7 @@
       <div class="card exports">
         <strong>Ekspor data</strong>
         <button class="primary full" data-ex="pkg">Paket lengkap (ZIP)<small>SHP + KMZ + Excel + GPX + GeoJSON + CSV + foto</small></button>
-        <button class="full" data-ex="shp">Shapefile (ZIP)<small>QGIS / ArcGIS · titik foto, titik lapangan, jalur</small></button>
+        <button class="full" data-ex="shp">Shapefile (ZIP)<small>QGIS / ArcGIS · titik, jalur, area, plot, kunjungan</small></button>
         <button class="full" data-ex="kmz">KMZ<small>Google Earth, foto tampil di popup</small></button>
         <button class="full" data-ex="gpx">GPX</button>
         <button class="full" data-ex="json">GeoJSON</button>
@@ -126,7 +130,10 @@
       <button class="navrow" data-act="tracksSheet"><span>Jalur tracking<small id="rTracks"></small></span><b>›</b></button>
       <button class="navrow" data-act="marksSheet"><span>Titik lapangan<small id="rMarks"></small></span><b>›</b></button>
       <button class="navrow" data-act="album"><span>Titik Foto<small id="rPhotos"></small></span><b>›</b></button>
-      <button class="navrow" data-act="backupMenu"><span>Cadangan & pulihkan<small>Satu file berisi seluruh proyek</small></span><b>›</b></button>
+      <button class="navrow" data-act="recapSheet"><span>Rekap persen tumbuh<small>Per blok dan per jenis, dari kunjungan terakhir</small></span><b>›</b></button>
+      <button class="navrow" data-act="monitor"><span>Monitoring tanaman<small>Daftar cek ulang, terdekat / terlama dicek</small></span><b>›</b></button>
+      <button class="navrow" data-act="areasSheet"><span>Area & plot contoh<small>Luas area, kerapatan & persen hidup plot</small></span><b>›</b></button>
+      <button class="navrow" data-act="backupMenu"><span>Cadangan, pulihkan & gabung<small>Cadangan otomatis · gabung data antarpetugas</small></span><b>›</b></button>
       <button class="navrow" data-act="settings"><span>Pengaturan<small>Petugas, format koordinat, info geotag, akurasi</small></span><b>›</b></button>
       <div class="notice">Koordinat WGS 84 (EPSG:4326) dari GPS HP. Atribut berisi lintang/bujur, UTM, DMS, akurasi, elevasi, waktu, petugas, catatan. Foto ber-EXIF GPS.</div>
     </div>
@@ -154,6 +161,8 @@
 <dialog id="sheet"></dialog>
 <div id="toast" hidden></div>
 <input type="file" id="restoreFile" accept=".zip,.igeo,application/zip,*/*" hidden>
+<input hidden type="file" id="mergeFile" accept=".zip,application/zip,application/octet-stream" multiple>
+<input hidden type="file" id="layerFile" accept="*/*" multiple>
 
 <script src="lib/proj4.js"></script>
 <script src="lib/fflate.js"></script>
@@ -164,6 +173,8 @@
 <script src="js/export.js"></script>
 <script src="js/stamp.js"></script>
 <script src="js/pdfmap.js"></script>
+<script src="js/layers.js"></script>
+<script src="js/survey.js"></script>
 <!--DEMO-->
 <script src="js/app.js"></script>
 </body>
