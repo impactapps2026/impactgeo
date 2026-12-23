@@ -1,6 +1,6 @@
 {
   "name": "impactgeo",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "private": true,
   "scripts": {
     "prepare-web": "rm -rf www && mkdir www && cp -r index.html manifest.webmanifest sw.js icons css js lib img www/"

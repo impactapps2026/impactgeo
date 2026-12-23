@@ -41,11 +41,23 @@
     const ph = [[0, 8, 110, 'Durian'], [0, 20, 100, 'Durian'], [2, 28, 80, 'Mangga'], [3, 40, 140, 'Manggis'], [5, 50, 95, 'Pala'], [7, 58, 125, 'Meranti']]
     let n = 0
     for (const [i, k, hue, lab] of ph) {
-      const im = await photo(hue, lab), p = { n: ++n, projectId: pid, i, epoch: t0 + k * 20000, lat: path[k].lat, lon: path[k].lon, acc: 4, alt: 412, heading: 90, note: '', extra: { KONDISI: 'Hidup', TINGGI_CM: 40 + k }, thumb: im.thumb, w: 1600, h: 1200, src: 'kamera' }
+      const im = await photo(hue, lab), p = { n: ++n, uid: 'demo-' + n, status: 'Hidup', projectId: pid, i, epoch: t0 + k * 20000, lat: path[k].lat, lon: path[k].lon, acc: 4, alt: 412, heading: 90, note: '', extra: { KONDISI: 'Hidup', TINGGI_CM: 40 + k }, thumb: im.thumb, w: 1600, h: 1200, src: 'kamera' }
       p.blob = new Blob([Exif.write(im.bytes, { ...p, desc: lab + ' | Rehab DAS Mayoa' })], { type: 'image/jpeg' })
       await DB.put('photos', p)
     }
     Prefs.set('maxN', n)
+    // 3.3: layer batas contoh, kunjungan ulang, area, plot contoh
+    const lats = path.map(p => p.lat), lons = path.map(p => p.lon)
+    const a0 = Math.min(...lats) - 0.0005, a1 = Math.max(...lats) + 0.0005, o0 = Math.min(...lons) - 0.0005, o1 = Math.max(...lons) + 0.0005, om = (o0 + o1) / 2
+    const ring = (x0, x1) => [[x0, a1], [x1, a1], [x1, a0], [x0, a0], [x0, a1]]
+    await DB.put('layers', { name: 'Batas blok (contoh KML)', src: 'KML', visible: true, color: '#ff6d00', created: Date.now(), feats: [['Blok A1', o0, om], ['Blok A2', om, o1]].map(([nm, x0, x1]) => ({ g: 'pg', c: [ring(x0, x1)], p: { NAMA: nm, LUAS_RENCANA: '5 ha' }, n: nm, b: [x0, a0, x1, a1] })) })
+    const vis = [[2, 'Mati', 35, 'kering, terserang hama'], [4, 'Merana', 60, 'daun menguning']]
+    for (const [k, st, h, note] of vis) { const q = path[ph[k - 1][1]]; await DB.put('visits', { uid: 'dv-' + k, projectId: pid, kind: 'photo', ref: 'demo-' + k, epoch: Date.now() - 3600e3, status: st, height: h, note, lat: q.lat, lon: q.lon, acc: 4, staff: 'Petugas Contoh', dist: 1 }) }
+    const c1 = path[20], c2 = path[28]
+    await DB.put('plots', { uid: 'dp-1', projectId: pid, name: 'P-01', shape: 'circle', size: Math.max(17.84, Geo.dist(c1, c2) / 2 + 6), lat: (c1.lat + c2.lat) / 2, lon: (c1.lon + c2.lon) / 2, epoch: Date.now() - 7200e3, note: '', staff: 'Petugas Contoh' })
+    const ar = path.slice(40, 60), la0 = Math.min(...ar.map(p => p.lat)) - 0.0002, la1 = Math.max(...ar.map(p => p.lat)) + 0.0002, lo0 = Math.min(...ar.map(p => p.lon)) - 0.0002, lo1 = Math.max(...ar.map(p => p.lon)) + 0.0002
+    const apts = [{ lat: la1, lon: lo0 }, { lat: la1, lon: lo1 }, { lat: la0, lon: lo1 }, { lat: la0, lon: lo0 }]
+    await DB.put('polys', { uid: 'da-1', projectId: pid, name: 'A-01', cat: 'Areal tanam', note: 'contoh area direkam berjalan', pts: apts, method: 'walk', epoch: Date.now() - 5400e3, area: Geo.area(apts), perim: Geo.length([...apts, apts[0]]), staff: 'Petugas Contoh' })
     try {
       const r = await fetch('demo/GeoPDF_Blok_A.pdf'), blob = await r.blob()
       const id = await DB.put('docs', { name: 'GeoPDF Blok A (contoh)', size: blob.size, added: Date.now(), star: true, page: 1, blob, processing: true })

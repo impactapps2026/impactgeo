@@ -208,3 +208,27 @@ table.attr small{color:#888}
 .bknote{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#fff3e0;color:#8a4b00;border-radius:14px;padding:10px 12px;font-size:12.5px;font-weight:600;margin:10px 0}.bknote button{background:#ff9800;color:#fff;font-size:12px;padding:8px 12px;flex:none}
 #camLink{position:absolute;left:12px;right:12px;top:calc(64px + var(--st));z-index:5;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#7141d0ee;color:#fff;border-radius:14px;padding:8px 8px 8px 14px;font-size:13px}#camLink[hidden]{display:none}#camLink button{background:#fff3;color:#fff;width:32px;height:32px;padding:0;border-radius:50%}
 .link.b{font-weight:800;text-decoration:underline}
+
+/* Kotak semi-transparan (tanpa blur: blur di atas peta berat di HP) */
+:root{--glass:#ffffff9e;--glass-map:#ffffffd1;--glass-line:#ffffffc7;--glass-btn:#e4dbffa6}
+#app{background:radial-gradient(circle at 100% 32%,#d3c2ff 0,#d3c2ff00 52%),radial-gradient(circle at 0 62%,#bcd2ff 0,#bcd2ff00 50%),radial-gradient(circle at 88% 100%,#e6c8f7 0,#e6c8f700 46%),#eef0fb}
+#app::before{content:"";position:absolute;inset:0;background:#6a3fd8;opacity:.13;-webkit-mask:url(../img/contour.svg) center/cover;mask:url(../img/contour.svg) center/cover;pointer-events:none}
+#dash,#recap,#library{background:none}
+.card,.navrow,.doc,.empty,.search{background:var(--glass);border:1px solid var(--glass-line)}
+.card,.doc{box-shadow:0 5px 18px #2a26540f}
+.quick button{background:linear-gradient(140deg,#8e5beae0,#5926bfd6)}.quick button+button{background:linear-gradient(145deg,#38376be0,#181b43d6)}
+#dash small,#recap small,#library small,.gpsline,.notice,.empty{color:#4a5068}
+#dash .primary small,#recap .primary small{color:#efe8ff}#dash .quick small{color:#ede8ff}#dash .hero small,#recap .hero small,#library .hero small{color:#e4defe}
+#recap .exports .full:not(.primary){background:var(--glass-btn)}
+.tabs button{background:#ffffff8c}.tabs .chosen{background:#251e52e0}
+.totals div+div{border-left-color:#cfc8e8}
+#dock{background:#ffffffb8;border-top-color:#ffffffc7}#dock button.active{background:#d9ccff8f}
+.maphead,#panel{background:var(--glass-map);border:1px solid #ffffff8c}
+.tools button{background:var(--glass-map)}.tools button.on{background:#7141d0e6}
+.maphead button,#panel .btns button:not(.primary):not(.stop){background:#e4dbffc2}
+#panel small,#info{color:#3d4459}#info{border-top-color:#0000001a}.grip i{background:#8d89a8}
+.mapview #gpsChip.good{color:#0f6534}.mapview #gpsChip.fair{color:#7d4a00}.mapview #gpsChip.bad{color:#a3122c}#info.mock{color:#a3122c}
+#pdfbar{background:#201c46cc}#mapmsg{background:#17173dd1}
+#scale,#attr{background:#ffffffa8}
+#jenis button[aria-pressed=true]{background:#ffffffd9}#camera button.ic,#camGps{background:#0000005c}.camfoot .thumb{background:#ffffff26}#camLink{background:#7141d0cc}
+#recap .hero,#library .hero{padding-bottom:20px}#recap .body,#library .body{margin-top:12px}

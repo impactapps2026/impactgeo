@@ -31,6 +31,7 @@ async function loadProject (p) {
 let vIndex = new Map()
 function indexVisits () { vIndex = new Map(); for (const v of S.visits) { if (!vIndex.has(v.ref)) vIndex.set(v.ref, []); vIndex.get(v.ref).push(v) } for (const a of vIndex.values()) a.sort((x, y) => x.epoch - y.epoch) }
 const visitsOf = uid => vIndex.get(uid) || []
+async function dropVisits (uid) { const vs = S.visits.filter(v => v.ref === uid); for (const v of vs) await DB.del('visits', v.id); if (vs.length) { S.visits = S.visits.filter(v => v.ref !== uid); indexVisits() } }
 const lastVisit = uid => { const a = visitsOf(uid); return a.length ? a[a.length - 1] : null }
 const statusOf = o => { const v = lastVisit(o.uid); return v ? v.status : (o.status || 'Hidup') }
 const trees = () => S.photos.filter(p => p.lat != null)
@@ -636,5 +637,5 @@ function init () {
   if (native()) setTimeout(startMockWatch, 4000)
 }
 
-return { STATUS, SCOL, newUid, loadGlobal, loadProject, draw, onTap, onTapEmpty, onFix, layerSection, bindLayerSection, importLayers, polyBar, photoExtras, photoHistory, photoSave, bindHistory, revisitSheet, onSnap, camBanner, markFormFields, markFormRead, markExtras, markFieldsOf, photoFieldsOf, statusOf, visitsOf, blockOf, enrichPhoto, enrichMark, shapefiles, xlsxSheets, kmlFolders, geojsonFeatures, addVisitPhotos, hasData, recapData, recapRows, buildBackup, noteBackup, restore, merge, autoBackup, renderBackupNote, backupMenuHTML, isMock, mockGuard, flagMock, panelInfo, actions, init, plotStats, plotRing, monitorSheet, areasSheet, recapSheet }
+return { dropVisits, STATUS, SCOL, newUid, loadGlobal, loadProject, draw, onTap, onTapEmpty, onFix, layerSection, bindLayerSection, importLayers, polyBar, photoExtras, photoHistory, photoSave, bindHistory, revisitSheet, onSnap, camBanner, markFormFields, markFormRead, markExtras, markFieldsOf, photoFieldsOf, statusOf, visitsOf, blockOf, enrichPhoto, enrichMark, shapefiles, xlsxSheets, kmlFolders, geojsonFeatures, addVisitPhotos, hasData, recapData, recapRows, buildBackup, noteBackup, restore, merge, autoBackup, renderBackupNote, backupMenuHTML, isMock, mockGuard, flagMock, panelInfo, actions, init, plotStats, plotRing, monitorSheet, areasSheet, recapSheet }
 })()

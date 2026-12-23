@@ -510,7 +510,7 @@ function markSheet (mk) {
   $('mkNav').onclick = () => { S.nav = mk; closeSheet(); showTab('map'); renderPanel(); map.fitBounds(S.fix ? [S.fix, mk] : [mk]); S.follow = false }
   $('mkShow').onclick = () => { closeSheet(); showTab('map'); S.follow = false; map.setView(mk.lat, mk.lon, Math.max(map.zoom, 17)) }
   $('mkEdit').onclick = () => markForm(mk)
-  $('mkDel').onclick = async () => { if (!await ask('Hapus titik?', esc(mk.name) + ' akan dihapus.', 'Hapus', true)) return; await DB.del('marks', mk.id); S.marks.splice(S.marks.indexOf(mk), 1); if (S.nav === mk) S.nav = null; renderData(); map.render() }
+  $('mkDel').onclick = async () => { if (!await ask('Hapus titik?', esc(mk.name) + ' akan dihapus.', 'Hapus', true)) return; await DB.del('marks', mk.id); S.marks.splice(S.marks.indexOf(mk), 1); await Survey.dropVisits(mk.uid); if (S.nav === mk) S.nav = null; renderData(); map.render() }
 }
 
 // ================= Kamera (layar penuh, info geotag tampil langsung) =================
@@ -741,7 +741,7 @@ function photoSheet (p, afterSnap = false) {
   Survey.bindHistory()
   $('phMap').onclick = () => { if (p.lat == null) return toast('Foto belum punya lokasi'); closeSheet(); showTab('map'); S.follow = false; map.setView(p.lat, p.lon, Math.max(map.zoom, 18)) }
   $('phShare').onclick = async () => Exporter.saveFile(codeOf(p) + '.jpg', await photoBytes(p), 'image/jpeg')
-  $('phDel').onclick = async () => { if (!await ask('Hapus foto?', codeOf(p) + ' akan dihapus permanen dari HP.', 'Hapus', true)) return; await DB.del('photos', p.n); S.photos.splice(S.photos.indexOf(p), 1); codeVer++; renderData(); renderCats(); map.render() }
+  $('phDel').onclick = async () => { if (!await ask('Hapus foto?', codeOf(p) + (Survey.visitsOf(p.uid).length ? ' beserta riwayat kunjungannya' : '') + ' akan dihapus permanen dari HP.', 'Hapus', true)) return; await DB.del('photos', p.n); S.photos.splice(S.photos.indexOf(p), 1); codeVer++; await Survey.dropVisits(p.uid); renderData(); renderCats(); map.render() }
 }
 function setupCats () {
   sheet('Jenis tanaman', '<p class=muted>Centang jenis yang tampil di bawah kamera.</p>' + cats.cats.map((c, i) => '<label class="row line">' + esc(cats.codes[i]) + ' · ' + esc(c) + '<input class=tg type=checkbox' + (cats.enabled[i] ? ' checked' : '') + '></label>').join('') +
@@ -924,10 +924,10 @@ function projectsSheet () {
   $('sheet').querySelectorAll('[data-pid]').forEach(b => { b.onclick = async () => { if (S.rec && S.rec.state === 1) return toast('Jeda/selesaikan rekaman dulu'); closeSheet(); await openProject(S.projects.find(p => p.id === +b.dataset.pid)) } })
   $('pNew').onclick = () => projectForm(null); $('pEdit').onclick = () => projectForm(S.proj); $('pFields').onclick = fieldsSheet
   if ($('pDel')) $('pDel').onclick = async () => {
-    if (!await ask('Hapus proyek?', 'Proyek "' + esc(S.proj.name) + '" beserta ' + S.tracks.length + ' jalur, ' + S.marks.length + ' titik, dan ' + S.photos.length + ' foto akan dihapus permanen. Ekspor atau buat cadangan dulu.', 'Hapus permanen', true)) return
+    if (!await ask('Hapus proyek?', 'Proyek "' + esc(S.proj.name) + '" beserta ' + S.tracks.length + ' jalur, ' + S.marks.length + ' titik, ' + S.photos.length + ' foto, ' + S.polys.length + ' area, ' + S.plots.length + ' plot, dan ' + S.visits.length + ' kunjungan akan dihapus permanen. Ekspor atau buat cadangan dulu.', 'Hapus permanen', true)) return
     const id = S.proj.id
     for (const t of S.tracks) { await DB.delBy('points', 'trackId', t.id); await DB.del('tracks', t.id) }
-    await DB.delBy('photos', 'projectId', id); await DB.delBy('marks', 'projectId', id); await DB.del('projects', id)
+    await DB.delBy('photos', 'projectId', id); await DB.delBy('marks', 'projectId', id); for (const s of ['polys', 'plots', 'visits']) await DB.delBy(s, 'projectId', id); await DB.del('projects', id)
     S.rec = null; afterStateChange(null); await loadProjects()
   }
 }
