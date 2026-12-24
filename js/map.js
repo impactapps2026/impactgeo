@@ -166,11 +166,27 @@ class TileMap {
     const S = [a, b, cc, d, this.w / 2 - (a * c.x + cc * c.y), cy - (b * c.x + d * c.y)] // merkator → layar
     const mul = (A, B) => [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1], A[0] * B[2] + A[2] * B[3], A[1] * B[2] + A[3] * B[3], A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]]
     g.globalAlpha = P.opacity ?? 1; g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'
+    // Hanya bagian raster yang tampak di layar yang digambar. Menggambar seluruh halaman pada zoom besar
+    // membuat tujuan gambar jutaan piksel; di Android kanvas lalu gagal menggambar dan PDF hilang-muncul.
+    const k = this.dpr, W = this.pdfCanvas.width, H = this.pdfCanvas.height
     for (const R of P.rasters()) {
-      const M = mul(S, R.matrix), k = this.dpr
-      g.setTransform(M[0] * k, M[1] * k, M[2] * k, M[3] * k, M[4] * k, M[5] * k)
-      if (R.clip) { g.save(); g.beginPath(); R.clip.forEach(([x, y], i) => (i ? g.lineTo : g.moveTo).call(g, x, y)); g.closePath(); g.clip() }
-      g.drawImage(R.canvas, 0, 0)
+      const cw = R.canvas.width, ch = R.canvas.height
+      if (!cw || !ch) continue
+      const M = mul(S, R.matrix), D = [M[0] * k, M[1] * k, M[2] * k, M[3] * k, M[4] * k, M[5] * k] // piksel raster → piksel layar
+      const det = D[0] * D[3] - D[1] * D[2]
+      if (!isFinite(det) || Math.abs(det) < 1e-12) continue
+      const I = [D[3] / det, -D[1] / det, -D[2] / det, D[0] / det, (D[2] * D[5] - D[3] * D[4]) / det, (D[1] * D[4] - D[0] * D[5]) / det]
+      const ps = [[0, 0], [W, 0], [0, H], [W, H]].map(([x, y]) => [I[0] * x + I[2] * y + I[4], I[1] * x + I[3] * y + I[5]])
+      const sx = Math.max(0, Math.floor(Math.min(...ps.map(q => q[0]))) - 2), sy = Math.max(0, Math.floor(Math.min(...ps.map(q => q[1]))) - 2)
+      const ex = Math.min(cw, Math.ceil(Math.max(...ps.map(q => q[0]))) + 2), ey = Math.min(ch, Math.ceil(Math.max(...ps.map(q => q[1]))) + 2)
+      if (ex <= sx || ey <= sy) continue
+      if (R.clip) { // batas halaman dihitung langsung di koordinat layar agar angka tetap kecil
+        g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.beginPath()
+        R.clip.forEach(([x, y], i) => { const X = D[0] * x + D[2] * y + D[4], Y = D[1] * x + D[3] * y + D[5]; i ? g.lineTo(X, Y) : g.moveTo(X, Y) })
+        g.closePath(); g.clip()
+      }
+      g.setTransform(D[0], D[1], D[2], D[3], D[4] + D[0] * sx + D[2] * sy, D[5] + D[1] * sx + D[3] * sy)
+      g.drawImage(R.canvas, sx, sy, ex - sx, ey - sy, 0, 0, ex - sx, ey - sy)
       if (R.clip) g.restore()
     }
     g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1
