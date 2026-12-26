@@ -2,6 +2,7 @@ name: Build APK Android
 on:
   push: { branches: [main] }
   workflow_dispatch:
+permissions: { contents: write }
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -32,3 +33,10 @@ jobs:
         with:
           name: ImpactGeo-apk
           path: ImpactGeo-v3.3.${{ github.run_number }}.apk
+      - name: Rilis APK (unduh langsung dari halaman Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v3.3.${{ github.run_number }}
+          name: ImpactGeo Studio v3.3.${{ github.run_number }}
+          body: APK otomatis dari commit ${{ github.sha }}. Pasang di Android (izinkan "sumber tidak dikenal"); bisa dipasang di atas versi lama tanpa hapus data.
+          files: ImpactGeo-v3.3.${{ github.run_number }}.apk
