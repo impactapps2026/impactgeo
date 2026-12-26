@@ -42,7 +42,7 @@ class TileMap {
   setPdf (layer) {
     if (this.pdf && this.pdf !== layer && this.pdf.dispose) this.pdf.dispose()
     this.pdf = layer
-    if (layer) layer.onUpdate = () => this.render()
+    if (layer) { layer.rev = 0; layer.onUpdate = () => { layer.rev++; this.render() } }
     this.render()
   }
   get attribution () { return BASEMAPS[this.base].attr }
@@ -50,6 +50,7 @@ class TileMap {
     const r = this.host.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 3)
     this.w = r.width; this.h = r.height; this.dpr = dpr
     for (const c of [this.canvas, this.pdfCanvas]) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr) }
+    this._pdfKey = null
     this.render()
   }
   worldSize (z = this.zoom) { return TILE * Math.pow(2, z) }
@@ -86,8 +87,10 @@ class TileMap {
     this.setMercView(c.x + before.x - after.x, c.y + before.y - after.y)
   }
   animateZoom (delta, sx = this.w / 2, sy = this.cy()) {
-    const from = this.zoom, to = Math.round(from + delta), t0 = performance.now()
-    const step = now => { const k = Math.min(1, (now - t0) / 220), e = 1 - Math.pow(1 - k, 3); this.zoomAround(sx, sy, from + (to - from) * e); if (k < 1) requestAnimationFrame(step) }
+    // ketukan beruntun menambah tujuan zoom; animasi lama dihentikan agar tidak saling tarik
+    const from = this.zoom, to = Math.max(this.minZoom, Math.min(this.maxZoom, Math.round((this._zoomTo ?? from) + delta))), t0 = performance.now(), id = this._zoomId = (this._zoomId || 0) + 1
+    this._zoomTo = to
+    const step = now => { if (id !== this._zoomId) return; const k = Math.max(0, Math.min(1, (now - t0) / 220)), e = 1 - Math.pow(1 - k, 3); this.zoomAround(sx, sy, from + (to - from) * e); if (k < 1) requestAnimationFrame(step); else this._zoomTo = null }
     requestAnimationFrame(step)
   }
   fitMerc (x0, y0, x1, y1, pad = 40) {
@@ -120,7 +123,17 @@ class TileMap {
       const tz = Math.max(0, Math.min(L.native || L.max, Math.round(this.zoom)))
       for (const z of [tz - 2, tz]) if (z >= 0) this._layerTiles(L, li, z, z === tz ? 2 : 1, want)
     })
-    for (const [k, img] of this.tiles) if (!want.has(k)) { img.remove(); this.tiles.delete(k) }
+    // ubin zoom sebelumnya dipertahankan sampai ubin baru selesai dimuat, agar peta tidak kosong saat zoom
+    let pending = false; for (const k of want) { const t = this.tiles.get(k); if (t && !t._done) { pending = true; break } }
+    const ranges = {}
+    for (const [k, img] of this.tiles) {
+      if (want.has(k)) continue
+      if (pending && img.classList.contains('ok') && this.tiles.size < 260 && Math.abs(img._z - this.zoom) < 4.5) {
+        const R = ranges[img._z] || (ranges[img._z] = this._range(img._z))
+        if (img._x >= R.x0 && img._x <= R.x1 && img._y >= R.y0 && img._y <= R.y1) { img.style.zIndex = img._li * 10; this._place(img, img._x, img._y, R); continue }
+      }
+      img.remove(); this.tiles.delete(k)
+    }
   }
   _range (z) {
     const scale = Math.pow(2, this.zoom - z), size = TILE * scale, n = Math.pow(2, z)
@@ -140,25 +153,29 @@ class TileMap {
       let img = this.tiles.get(key)
       if (!img) {
         img = new Image(); img.className = 'tm-tile'; img.draggable = false; img.decoding = 'async'
-        img.style.zIndex = li * 10 + depth
+        img._z = z; img._x = tx; img._y = ty; img._li = li
         const urls = [tileUrl(L.url, z, wx, ty), ...(L.fallback || []).map(u => tileUrl(u, z, wx, ty))]
         const storeKey = L.id + '/' + z + '/' + wx + '/' + ty
         let step = 0, triedStore = false
-        img.onload = () => img.classList.add('ok')
+        const done = () => { img._done = true; clearTimeout(this._sweep); this._sweep = setTimeout(() => this.render(), 260) }
+        img.onload = () => { img.classList.add('ok'); done() }
         img.onerror = async () => {
           if (!triedStore) { triedStore = true; const u = await TileStore.get(storeKey); if (u) { img.src = u; return } }
-          if (++step < urls.length) img.src = urls[step]; else img.style.visibility = 'hidden'
+          if (++step < urls.length) img.src = urls[step]; else { img.style.visibility = 'hidden'; done() }
         }
         img.src = urls[0]
         this.tilesEl.append(img); this.tiles.set(key, img)
       }
-      this._place(img, tx, ty, R)
+      img.style.zIndex = li * 10 + depth; this._place(img, tx, ty, R)
     }
   }
   // Peta PDF digambar ke satu kanvas seukuran layar: gambar ringkas seluruh halaman + gambar tajam
   // area yang sedang dilihat (dibuat ulang saat peta diam). Tidak ada elemen raksasa, tidak berkedip.
   _drawPdf () {
     const g = this.pdfCanvas.getContext('2d'), P = this.pdf
+    const key = P ? [this.lat, this.lon, this.zoom, this.bearing, this.w, this.h, this.centerOffset, P.opacity, P.rev].join() : ''
+    if (P && this._pdfKey === key && this._pdfDrawn === P) return // GPS/kompas bergerak: PDF tidak perlu digambar ulang
+    this._pdfKey = key; this._pdfDrawn = P
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.pdfCanvas.width, this.pdfCanvas.height)
     if (!P) return
     const ws = this.worldSize(), c = project(this.lat, this.lon), r = -this.bearing * Math.PI / 180, co = Math.cos(r), si = Math.sin(r)
@@ -182,7 +199,7 @@ class TileMap {
     let start = null, moved = false, lastTap = 0, pinch = null, lp = 0
     el.addEventListener('pointerdown', e => {
       el.setPointerCapture(e.pointerId); this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      moved = false
+      moved = false; this._zoomId = (this._zoomId || 0) + 1; this._zoomTo = null // sentuhan menghentikan animasi zoom
       if (this.pointers.size === 1) {
         start = { x: e.clientX, y: e.clientY }
         clearTimeout(lp); lp = setTimeout(() => { if (!moved && this.pointers.size === 1 && this.onLongPress) { const r = el.getBoundingClientRect(); moved = true; this.onLongPress(start.x - r.left, start.y - r.top, this.toLatLon(start.x - r.left, start.y - r.top)) } }, 650)

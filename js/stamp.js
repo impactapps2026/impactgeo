@@ -136,12 +136,12 @@ async function mapSnap (lat, lon, spanM, base, px = 512) {
 async function prep (p, o = pref) {
   if (!o.inset || p.lat == null || insetBase(o) === 'none') return null
   const span = 800 / o.insetZoom
-  if (p.snap && p.snap.data && p.snap.base === insetBase(o) && p.snap.span >= span * 0.99) {
+  if (p.snap && p.snap.data && (p.snap.base !== 'pdf' || p.snap.v === 2) && p.snap.base === insetBase(o) && p.snap.span >= span * 0.99) {
     try { const im = new Image(); im.src = p.snap.data; await im.decode(); return { img: im, lat: p.snap.lat, lon: p.snap.lon, span: p.snap.span } } catch {}
   }
   const s = await mapSnap(p.lat, p.lon, span * 1.5, insetBase(o))
   if (!s) return null
-  p.snap = { data: s.canvas.toDataURL('image/jpeg', 0.82), lat: s.lat, lon: s.lon, span: s.span, base: s.base }
+  p.snap = { data: s.canvas.toDataURL('image/jpeg', 0.82), lat: s.lat, lon: s.lon, span: s.span, base: s.base, v: 2 }
   return { img: s.canvas, lat: s.lat, lon: s.lon, span: s.span, fresh: true }
 }
 

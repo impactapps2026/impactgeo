@@ -60,13 +60,15 @@ async function readGeoref (bytes, pageIndex = 0) {
       const bbox = nums(vp.lookupMaybe(PDFName.of('BBox'), PDFArray)), gpts = nums(ms.lookupMaybe(PDFName.of('GPTS'), PDFArray))
       const lpts = nums(ms.lookupMaybe(PDFName.of('LPTS'), PDFArray)) || nums(ms.lookupMaybe(PDFName.of('Bounds'), PDFArray)) || [0, 0, 0, 1, 1, 1, 1, 0]
       if (!bbox || !gpts || gpts.length < 4) continue
-      const [x0, y0, x1, y1] = [Math.min(bbox[0], bbox[2]), Math.min(bbox[1], bbox[3]), Math.max(bbox[0], bbox[2]), Math.max(bbox[1], bbox[3])]
-      const pagePts = [], geo = []
-      for (let k = 0; k + 1 < gpts.length && k + 1 < lpts.length; k += 2) {
-        pagePts.push([x0 + lpts[k] * (x1 - x0), y0 + lpts[k + 1] * (y1 - y0)]); geo.push({ lat: gpts[k], lon: gpts[k + 1] })
-      }
+      // BBox dipakai apa adanya: ArcGIS menulisnya [kiri atas kanan bawah], jadi LPTS y=0 berarti tepi ATAS. Mengurutkannya membuat peta terbalik.
+      let [x0, y0, x1, y1] = bbox
+      const geo = [], pts = () => geo.map((_, i) => [x0 + lpts[2 * i] * (x1 - x0), y0 + lpts[2 * i + 1] * (y1 - y0)])
+      for (let k = 0; k + 1 < gpts.length && k + 1 < lpts.length; k += 2) geo.push({ lat: gpts[k], lon: gpts[k + 1] })
+      let pagePts = pts()
+      // peta yang benar tidak pernah tercermin; bila tercermin berarti pembuat PDF memakai urutan BBox sebaliknya
+      if (mirrored(pagePts, geo)) { [y0, y1] = [y1, y0]; pagePts = pts() }
       const gcs = ms.lookupMaybe(PDFName.of('GCS'), PDFDict)
-      cands.push({ area: (x1 - x0) * (y1 - y0), pagePts, geo, name: str(vp.lookupMaybe(PDFName.of('Name'), PDFString) || ''), crs: gcs ? str(gcs.lookupMaybe(PDFName.of('WKT'), PDFString)).slice(0, 80) : '' })
+      cands.push({ area: Math.abs((x1 - x0) * (y1 - y0)), pagePts, geo, name: str(vp.lookupMaybe(PDFName.of('Name'), PDFString) || ''), crs: gcs ? str(gcs.lookupMaybe(PDFName.of('WKT'), PDFString)).slice(0, 80) : '' })
     }
     if (cands.length) { cands.sort((a, b) => b.area - a.area); const c = cands[0]; return { source: 'GeoPDF (ISO 32000)', pagePts: c.pagePts, geo: c.geo, frame: c.name, crs: c.crs } }
     // 2) OGC / TerraGo: /LGIDict dengan /CTM + /Projection
@@ -92,9 +94,11 @@ async function readGeoref (bytes, pageIndex = 0) {
   return null
 }
 // Bangun transformasi halaman↔merkator dari titik ikat
+const mirrored = (pagePts, geo) => { if (geo.length < 3) return false; const B = buildTransform(pagePts, geo).B; return B[0] * B[3] - B[1] * B[2] > 0 } // y halaman ke atas, y merkator ke bawah → normalnya negatif
 function buildTransform (pagePts, geo) {
   const merc = geo.map(g => { const p = Merc.project(g.lat, g.lon); return [p.x, p.y] })
-  const B = fit(pagePts, merc) // halaman → merkator
+  // 2 titik memakai similaritas (tanpa cermin): balik dulu y halaman karena y merkator mengarah ke bawah
+  const B = pagePts.length === 2 ? M.mul(fit(pagePts.map(([x, y]) => [x, -y]), merc), [1, 0, 0, -1, 0, 0]) : fit(pagePts, merc) // halaman → merkator
   return { B, err: residual(B, pagePts, merc) }
 }
 
@@ -139,7 +143,7 @@ async function makeLayer (doc, opts = {}) {
   const detB = Math.sqrt(Math.abs(B[0] * B[3] - B[1] * B[2])) // merkator per pt
   const ovPxPerPt = ovScale
   const zFor = pxPerPt => Math.log2(pxPerPt / (detB * 256))
-  let detail = null, job = null, timer = 0, lastKey = '', disposed = false
+  let detail = null, job = null, jobBox = null, timer = 0, lastKey = '', disposed = false
   const pageClip = corners // batas halaman (merkator) agar area di luar halaman tidak tertutup
   async function renderDetail (v) {
     if (disposed) return
@@ -155,14 +159,22 @@ async function makeLayer (doc, opts = {}) {
     W = Math.max(1, Math.ceil(W)); H = Math.max(1, Math.ceil(H))
     const c = document.createElement('canvas'); c.width = W; c.height = H
     const T = M.mul(M.mul([s, 0, 0, s, -x0 * s, -y0 * s], B), V1inv)
-    const task = page.render({ canvas: c, viewport: V1, transform: T, background: 'rgba(0,0,0,0)' })
-    job = task
-    try { await task.promise } catch (e) { c.width = c.height = 0; return }
+    const task = page.render({ canvas: c, viewport: V1, transform: T, background: 'white' })
+    job = task; jobBox = { x0, y0, x1, y1, s }
+    try { await task.promise } catch (e) { c.width = c.height = 0; if (job === task) job = null; return }
     if (job !== task || disposed) { c.width = c.height = 0; return }
     job = null
     if (detail) detail.canvas.width = detail.canvas.height = 0
-    detail = { canvas: c, matrix: [1 / s, 0, 0, 1 / s, x0, y0], clip: null }
+    detail = { canvas: c, matrix: [1 / s, 0, 0, 1 / s, x0, y0], clip: null, box: { x0, y0, x1, y1, s } }
     layer.onUpdate && layer.onUpdate()
+  }
+  // apakah kotak gambar b masih cukup untuk tampilan v (mencakup area & ketajamannya)
+  const enough = (b, v) => {
+    if (!b) return false
+    const x0 = Math.max(v.x0, bounds[0]), y0 = Math.max(v.y0, bounds[1]), x1 = Math.min(v.x1, bounds[2]), y1 = Math.min(v.y1, bounds[3])
+    if (x1 <= x0 || y1 <= y0) return true
+    const e = 1e-12, cap = Math.sqrt(5e6 / ((x1 - x0) * (y1 - y0) * 1.69)) // ketajaman maks yang bisa dicapai untuk area ini
+    return b.x0 <= x0 + e && b.y0 <= y0 + e && b.x1 >= x1 - e && b.y1 >= y1 - e && b.s >= Math.min(v.ws * v.k, 10 / detB, cap) * 0.7
   }
   const layer = {
     doc, geo, page, pages: entry.pdf.numPages, bounds, opacity: opts.opacity ?? 1,
@@ -180,6 +192,7 @@ async function makeLayer (doc, opts = {}) {
       const key = [v.x0, v.y0, v.x1, v.y1].map(n => n.toPrecision(8)).join() + v.k
       if (key === lastKey) return
       lastKey = key; clearTimeout(timer)
+      if (job ? enough(jobBox, v) : detail && enough(detail.box, v)) return
       if (job) { try { job.cancel() } catch {} job = null }
       timer = setTimeout(() => renderDetail(v), 280)
     },

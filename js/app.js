@@ -1,4 +1,4 @@
-// ImpactGeo Studio 3.3 — peta dulu: GPS, tracking (juga saat layar mati), titik, foto geotag ber-EXIF,
+// ImpactGeo Studio 3.4 — peta dulu: GPS, tracking (juga saat layar mati), titik, foto geotag ber-EXIF,
 // peta PDF/GeoPDF dengan ikat manual, proyek, ekspor GIS, cadangan.
 'use strict'
 
@@ -633,7 +633,7 @@ async function savePhoto (src, pos, extra = {}) {
   const p = { n, projectId: S.proj.id, i: cats.active, epoch: pos.t || Date.now(), lat: pos.lat, lon: pos.lon, acc: pos.acc, alt: pos.alt, heading: pos.heading ?? heading(), speed: pos.speed, note: '', extra: {}, thumb: j.thumb, w: j.w, h: j.h, src: extra.src || 'kamera' }
   // potret peta dasar inset saat memotret ikut disimpan, jadi foto ekspor tetap punya peta walau nanti offline
   const o = Stamp.pref
-  if (liveSnap && p.lat != null && liveSnap.base === Stamp.insetBase() && liveSnap.span >= 800 / o.insetZoom && Geo.dist(liveSnap, p) < liveSnap.span * 0.2) p.snap = { data: liveSnap.canvas.toDataURL('image/jpeg', 0.82), lat: liveSnap.lat, lon: liveSnap.lon, span: liveSnap.span, base: liveSnap.base }
+  if (liveSnap && p.lat != null && liveSnap.base === Stamp.insetBase() && liveSnap.span >= 800 / o.insetZoom && Geo.dist(liveSnap, p) < liveSnap.span * 0.2) p.snap = { data: liveSnap.canvas.toDataURL('image/jpeg', 0.82), lat: liveSnap.lat, lon: liveSnap.lon, span: liveSnap.span, base: liveSnap.base, v: 2 }
   p.code = nextCode(p.i); p.uid = Survey.newUid(); p.status = 'Hidup'; if (Survey.isMock()) p.mock = true
   if (S.linkMark && extra.src !== 'galeri') p.markUid = S.linkMark
   S.photos.push(p)
@@ -786,7 +786,7 @@ async function processDoc (d) {
     try {
       await needPdfLib()
       const g = await PdfMap.readGeoref(new Uint8Array(await d.blob.arrayBuffer()), (d.page || 1) - 1)
-      if (g) { const T = PdfMap.buildTransform(g.pagePts, g.geo); d.georef = { B: T.B, source: g.source, frame: g.frame, crs: g.crs, pts: g.pagePts.map((p, i) => ({ page: p, geo: g.geo[i] })) } }
+      if (g) { const T = PdfMap.buildTransform(g.pagePts, g.geo); d.georef = { v: 2, B: T.B, source: g.source, frame: g.frame, crs: g.crs, pts: g.pagePts.map((p, i) => ({ page: p, geo: g.geo[i] })) } }
     } catch (e) { console.warn('georef', e) }
   } catch (e) { console.error(e); d.error = String(e && e.message || e) }
   d.processing = false
@@ -799,12 +799,23 @@ function setDocBounds (d, view) {
   const c = [[view[0], view[1]], [view[2], view[1]], [view[2], view[3]], [view[0], view[3]]].map(([x, y]) => PdfMap.M.ap(d.georef.B, x, y))
   d.georef.bounds = [Math.min(...c.map(v => v[0])), Math.min(...c.map(v => v[1])), Math.max(...c.map(v => v[0])), Math.max(...c.map(v => v[1]))]
 }
+// Georeferensi yang disimpan versi ≤3.3 bisa terbalik (BBox ArcGIS, ikat 2 titik): dihitung ulang sekali
+async function fixGeoref (d) {
+  if (!d.georef || d.georef.v === 2) return
+  try {
+    let T
+    if (/manual/i.test(d.georef.source)) T = PdfMap.buildTransform(d.georef.pts.map(p => p.page), d.georef.pts.map(p => p.geo))
+    else { await needPdfLib(); const g = await PdfMap.readGeoref(new Uint8Array(await d.blob.arrayBuffer()), (d.page || 1) - 1); if (!g) return; T = PdfMap.buildTransform(g.pagePts, g.geo); d.georef.pts = g.pagePts.map((p, i) => ({ page: p, geo: g.geo[i] })) }
+    d.georef.B = T.B; d.georef.v = 2; setDocBounds(d); await DB.put('docs', d)
+  } catch (e) { console.warn('fixGeoref', e) }
+}
 async function openDoc (id) {
   const d = S.docs.find(x => x.id === id); if (!d) return
   if (d.processing) return toast('Masih diproses…')
   showTab('map'); toast('Membuka ' + d.name + '…', 15000)
   try {
     if (S.pdfLayer && S.pdfLayer.doc.id !== id) PdfMap.forget(S.pdfLayer.doc.id)
+    await fixGeoref(d)
     const L = await PdfMap.makeLayer(d, { opacity: d.georef ? Prefs.get('pdfOp', 1) : 1 })
     S.pdfLayer = L; Prefs.set('activePdf', id)
     if (!L.geo) { if (S.baseBeforePdf == null) S.baseBeforePdf = map.base; map.setBase('none'); $('attr').textContent = '' } else if (S.baseBeforePdf != null) { map.setBase(S.baseBeforePdf); S.baseBeforePdf = null; $('attr').textContent = map.attribution }
@@ -862,7 +873,7 @@ async function endTie (ok) {
   if (!ok || !S.pdfLayer) return map.render()
   const d = S.pdfLayer.doc, T = PdfMap.buildTransform(t.pts.map(p => p.page), t.pts.map(p => p.geo))
   const errM = T.err * 40075016.7 * Math.cos((t.pts[0].geo.lat) * Math.PI / 180)
-  d.georef = { B: T.B, source: 'Ikat manual (' + t.pts.length + ' titik)', pts: t.pts, err: t.pts.length > 2 ? errM : null }
+  d.georef = { v: 2, B: T.B, source: 'Ikat manual (' + t.pts.length + ' titik)', pts: t.pts, err: t.pts.length > 2 ? errM : null }
   setDocBounds(d, S.pdfLayer.page.view); await DB.put('docs', d)
   await openDoc(d.id)
   toast('Peta terikat' + (t.pts.length > 2 ? ' · selisih maks ±' + errM.toFixed(1) + ' m' : '') + '. Posisi GPS kini tampil di peta.', 5000)
@@ -963,7 +974,7 @@ function settingsSheet () {
     '<label class="row line">Jarak minimal antar titik jalur<select id=sDist><option value=1>1 m</option><option value=3>3 m</option><option value=5>5 m</option><option value=10>10 m</option></select></label>' +
     '<label class="row line">Huruf besar<input type=checkbox id=sBig' + (s.big ? ' checked' : '') + '></label><label class="row line">Pasang info geotag pada foto ekspor<input type=checkbox id=sStamp' + (s.stampOn ? ' checked' : '') + '></label><label class="row line">Simpan salinan foto ke Galeri HP<input type=checkbox id=sGal' + (s.toGallery ? ' checked' : '') + '></label>' +
     '<label class="row line">Cadangan otomatis harian<input type=checkbox id=sAuto' + (s.autoBackup ? ' checked' : '') + '></label><label class="row line">Sertakan foto di cadangan otomatis<input type=checkbox id=sAutoPh' + (s.autoPhotos ? ' checked' : '') + '></label><label class="row line">Tolak foto & titik saat GPS palsu terdeteksi<input type=checkbox id=sMock' + (s.blockMock ? ' checked' : '') + '></label>' +
-    '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.3</p>')
+    '<div class=opts><button id=sStampCfg>Pengaturan geotag foto<small>isi, huruf, latar, koordinat, kompas, peta inset</small></button><button id=sCats>Jenis tanaman</button><button id=sHelp>Panduan singkat</button></div><button class="wide primary" id=sSave>Simpan</button><p class="muted center">ImpactGeo Studio 3.4</p>')
   $('sFmt').value = s.coordFmt; $('sAcc').value = s.accLimit; $('sDist').value = s.minDist
   $('sSave').onclick = () => { s.staff = $('sStaff').value.trim(); s.coordFmt = $('sFmt').value; s.accLimit = +$('sAcc').value; s.minDist = +$('sDist').value; s.big = $('sBig').checked; s.stampOn = $('sStamp').checked; s.toGallery = $('sGal').checked; s.autoBackup = $('sAuto').checked; s.autoPhotos = $('sAutoPh').checked; s.blockMock = $('sMock').checked; saveSet(); closeSheet(); renderPanel(); renderData(); toast('Pengaturan disimpan') }
   $('sStampCfg').onclick = () => geotagSettings(); $('sCats').onclick = setupCats; $('sHelp').onclick = helpSheet
@@ -1002,7 +1013,7 @@ async function busy (label, fn) {
   try { await fn(prog); closeSheet() } catch (e) { console.error(e); if (d.open) $('bt').textContent = 'Gagal: ' + (e && e.message || e); else toast('Gagal: ' + (e && e.message || e), 6000) }
 }
 async function addPhotos (z, photos, prog, dir = 'foto/') { for (let k = 0; k < photos.length; k++) { z.add(dir + photos[k].code + '.jpg', await photoBytes(photos[k]), true); prog(k + 1, photos.length, 'Foto ' + (k + 1) + ' / ' + photos.length) } }
-function readme (E) { return 'ImpactGeo Studio 3.3\r\nProyek: ' + E.c.project + '\r\nBlok: ' + (E.c.block || '-') + '\r\nPetugas: ' + (E.c.staff || '-') + '\r\nDibuat: ' + Exporter.isoLocal(Date.now()) + '\r\nSistem koordinat: WGS 84 (EPSG:4326); kolom X_UTM/Y_UTM dalam zona UTM masing-masing.\r\n\r\nTitik_Foto.shp      lokasi foto geotag (kolom FOTO = alamat foto relatif)\r\nTitik_Lapangan.shp  titik yang ditandai\r\nJalur_Tracking.shp  jalur GPS\r\nArea_Poligon.shp    area yang direkam (luas ha, keliling)\r\nPlot_Contoh.shp     plot contoh (kerapatan, persen hidup)\r\nKunjungan.shp       kunjungan ulang / monitoring (status, tinggi)\r\nfoto_kunjungan/     foto kunjungan ulang (paket lengkap)\r\n*_Tabel.xlsx        semua tabel + Rekap_Blok, Rekap_Jenis (persen tumbuh)\r\nfoto/               foto JPG ber-EXIF GPS (WGS 84)\r\n\r\nMEMBUKA DI ArcGIS Pro\r\n1. Ekstrak ZIP ini dulu (jangan dibuka langsung dari dalam ZIP).\r\n2. Cara A - langsung dari foto: Analysis > Tools > cari "GeoTagged Photos To Points".\r\n   Input Folder = folder foto, centang Add Photos As Attachments, Run.\r\n   Hasilnya titik per foto (kolom Path, Name, DateTime, Direction) dan fotonya muncul di popup.\r\n3. Cara B - dengan atribut lengkap: Add Data > Titik_Foto.shp (proyeksi sudah ada di .prj).\r\n   Kolom FOTO berisi alamat foto relatif, misalnya foto/MRN-0001.jpg.\r\n\r\nQGIS: Processing > Import Geotagged Photos, atau tambahkan Titik_Foto.shp.\r\n' }
+function readme (E) { return 'ImpactGeo Studio 3.4\r\nProyek: ' + E.c.project + '\r\nBlok: ' + (E.c.block || '-') + '\r\nPetugas: ' + (E.c.staff || '-') + '\r\nDibuat: ' + Exporter.isoLocal(Date.now()) + '\r\nSistem koordinat: WGS 84 (EPSG:4326); kolom X_UTM/Y_UTM dalam zona UTM masing-masing.\r\n\r\nTitik_Foto.shp      lokasi foto geotag (kolom FOTO = alamat foto relatif)\r\nTitik_Lapangan.shp  titik yang ditandai\r\nJalur_Tracking.shp  jalur GPS\r\nArea_Poligon.shp    area yang direkam (luas ha, keliling)\r\nPlot_Contoh.shp     plot contoh (kerapatan, persen hidup)\r\nKunjungan.shp       kunjungan ulang / monitoring (status, tinggi)\r\nfoto_kunjungan/     foto kunjungan ulang (paket lengkap)\r\n*_Tabel.xlsx        semua tabel + Rekap_Blok, Rekap_Jenis (persen tumbuh)\r\nfoto/               foto JPG ber-EXIF GPS (WGS 84)\r\n\r\nMEMBUKA DI ArcGIS Pro\r\n1. Ekstrak ZIP ini dulu (jangan dibuka langsung dari dalam ZIP).\r\n2. Cara A - langsung dari foto: Analysis > Tools > cari "GeoTagged Photos To Points".\r\n   Input Folder = folder foto, centang Add Photos As Attachments, Run.\r\n   Hasilnya titik per foto (kolom Path, Name, DateTime, Direction) dan fotonya muncul di popup.\r\n3. Cara B - dengan atribut lengkap: Add Data > Titik_Foto.shp (proyeksi sudah ada di .prj).\r\n   Kolom FOTO berisi alamat foto relatif, misalnya foto/MRN-0001.jpg.\r\n\r\nQGIS: Processing > Import Geotagged Photos, atau tambahkan Titik_Foto.shp.\r\n' }
 async function kmz (E, prog, z0) {
   const z = z0 || Exporter.zipStream()
   z.add('doc.kml', Exporter.buildKML(kmlArgs(E)))

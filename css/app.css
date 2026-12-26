@@ -210,7 +210,7 @@ table.attr small{color:#888}
 .link.b{font-weight:800;text-decoration:underline}
 
 /* Kotak semi-transparan (tanpa blur: blur di atas peta berat di HP) */
-:root{--glass:#ffffff9e;--glass-map:#ffffffd1;--glass-line:#ffffffc7;--glass-btn:#e4dbffa6}
+:root{--glass:#ffffff9e;--glass-map:#ffffffe6;--glass-line:#ffffffc7;--glass-btn:#e4dbffa6}
 #app{background:radial-gradient(circle at 100% 32%,#d3c2ff 0,#d3c2ff00 52%),radial-gradient(circle at 0 62%,#bcd2ff 0,#bcd2ff00 50%),radial-gradient(circle at 88% 100%,#e6c8f7 0,#e6c8f700 46%),#eef0fb}
 #app::before{content:"";position:absolute;inset:0;background:#6a3fd8;opacity:.13;-webkit-mask:url(../img/contour.svg) center/cover;mask:url(../img/contour.svg) center/cover;pointer-events:none}
 #dash,#recap,#library{background:none}
