@@ -61,23 +61,32 @@ function roseSVG () {
   const ring = '<circle cx="60" cy="60" r="25" fill="none" stroke="#141414" stroke-width="3.2"/><circle cx="60" cy="60" r="20.5" fill="none" stroke="#141414" stroke-width="1.1"/>'
   const halo = ROSE.map(([d]) => '<path d="' + d + '" fill="#fff" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>').join('')
   const pts = ROSE.map(([d, c]) => '<path d="' + d + '" fill="' + c + '" stroke="#141414" stroke-width="1" stroke-linejoin="round"/>').join('')
-  const lab = [['U', 60, 13], ['T', 110, 64], ['S', 60, 115], ['B', 10, 64]].map(([t, x, y]) => '<text x="' + x + '" y="' + y + '" text-anchor="middle" font-size="13" font-weight="700" font-family="Roboto,Arial,sans-serif" fill="#141414" stroke="#fff" stroke-width="3" paint-order="stroke">' + t + '</text>').join('')
+  const lab = [['U', 60, 13], ['T', 110, 64], ['S', 60, 115], ['B', 10, 64]].map(([t, x, y]) => '<text x="' + x + '" y="' + y + '" data-c="' + x + ' ' + (y - 4.6) + '" text-anchor="middle" font-size="13" font-weight="700" font-family="Roboto,Arial,sans-serif" fill="#141414" stroke="#fff" stroke-width="3" paint-order="stroke">' + t + '</text>').join('')
   return '<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="25" fill="none" stroke="#fff" stroke-width="6.5"/>' + ring + halo + pts + '<circle cx="60" cy="60" r="5" fill="#fff" stroke="#141414" stroke-width="1.6"/><circle cx="60" cy="60" r="2.4" fill="#141414"/>' + lab + '</svg>'
 }
-// Di foto: utara mawar diputar sesuai arah kamera, jadi menunjuk utara sebenarnya
+// Di foto: mawar selalu tegak (U di atas, searah peta inset). Arah kamera ditunjukkan jarum merah + derajatnya.
+const DIR8 = ['U', 'TL', 'T', 'TG', 'S', 'BD', 'B', 'BL']
 function drawCompass (g, x, y, s, hd) {
-  g.save(); g.translate(x, y); g.scale(s / 120, s / 120)
-  g.translate(60, 60); g.rotate(hd != null ? -hd * Math.PI / 180 : 0); g.translate(-60, -60)
+  const has = hd != null
+  g.save(); g.translate(x, y); g.scale(s / 136, s / 136); g.translate(8, 0)
   g.lineJoin = 'round'
   g.beginPath(); g.arc(60, 60, 25, 0, 7); g.strokeStyle = '#fff'; g.lineWidth = 6.5; g.stroke()
   g.beginPath(); g.arc(60, 60, 25, 0, 7); g.strokeStyle = '#141414'; g.lineWidth = 3.2; g.stroke()
   g.beginPath(); g.arc(60, 60, 20.5, 0, 7); g.lineWidth = 1.1; g.stroke()
   for (const [d] of ROSE) { const p = new Path2D(d); g.fillStyle = '#fff'; g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke(p); g.fill(p) }
   for (const [d, c] of ROSE) { const p = new Path2D(d); g.fillStyle = c; g.fill(p); g.strokeStyle = '#141414'; g.lineWidth = 1; g.stroke(p) }
+  if (has) { // jarum arah kamera
+    g.save(); g.translate(60, 60); g.rotate(hd * Math.PI / 180)
+    const p = new Path2D('M0 -44L7.5 -24L2.6 -26L2.6 0L-2.6 0L-2.6 -26L-7.5 -24Z')
+    g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke(p); g.fillStyle = '#e53935'; g.fill(p); g.restore()
+  }
   g.beginPath(); g.arc(60, 60, 5, 0, 7); g.fillStyle = '#fff'; g.fill(); g.lineWidth = 1.6; g.strokeStyle = '#141414'; g.stroke()
-  g.beginPath(); g.arc(60, 60, 2.4, 0, 7); g.fillStyle = '#141414'; g.fill()
-  g.font = '700 13px Roboto, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'alphabetic'
-  for (const [t, tx, ty] of [['U', 60, 13], ['T', 110, 64], ['S', 60, 115], ['B', 10, 64]]) { g.lineWidth = 3; g.strokeStyle = '#fff'; g.strokeText(t, tx, ty); g.fillStyle = '#141414'; g.fillText(t, tx, ty) }
+  g.beginPath(); g.arc(60, 60, 2.4, 0, 7); g.fillStyle = has ? '#e53935' : '#141414'; g.fill()
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic'
+  const txt = (t, tx, ty, col) => { g.lineWidth = 3.4; g.strokeStyle = '#fff'; g.strokeText(t, tx, ty); g.fillStyle = col; g.fillText(t, tx, ty) }
+  g.font = '700 14px Roboto, Arial, sans-serif'
+  for (const [t, tx, ty] of [['U', 60, 13], ['T', 111, 65], ['S', 60, 117], ['B', 9, 65]]) txt(t, tx, ty, '#141414')
+  if (has) { const h = Math.round(hd) % 360; g.font = '700 14px Roboto, Arial, sans-serif'; txt(h + '° ' + DIR8[Math.round(h / 45) % 8], 60, 133, '#c62828') }
   g.restore()
 }
 // ---------- peta dasar untuk peta inset (OSM / satelit), dari internet atau tile offline ----------
@@ -165,10 +174,12 @@ function drawInset (g, x, y, s, p, zoom, snap) {
   // posisi foto + arah kamera
   if (p.heading != null) { g.save(); g.translate(x + s / 2, y + s / 2); g.rotate(p.heading * Math.PI / 180); const gr = g.createLinearGradient(0, 0, 0, -s * 0.22); gr.addColorStop(0, 'rgba(229,57,53,.75)'); gr.addColorStop(1, 'rgba(229,57,53,0)'); g.fillStyle = gr; g.beginPath(); g.moveTo(0, 0); g.lineTo(-s * 0.09, -s * 0.21); g.quadraticCurveTo(0, -s * 0.25, s * 0.09, -s * 0.21); g.closePath(); g.fill(); g.restore() }
   g.fillStyle = '#e53935'; g.strokeStyle = '#fff'; g.lineWidth = s * 0.012; g.beginPath(); g.arc(x + s / 2, y + s / 2, s * 0.04, 0, 7); g.fill(); g.stroke()
-  const bar = Math.min(100 * k, s * 0.9), fs = s * 0.075
+  // batang skala: angka bulat terbesar yang muat ±45% lebar, panjangnya selalu sesuai peta
+  const sb = [500, 200, 100, 50, 25, 20, 10, 5].find(v => v <= span * 0.45) || 5, bar = sb * k, fs = s * 0.075
   g.font = 'bold ' + fs + 'px Roboto, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.lineJoin = 'round'
   const label = (t, tx, ty) => { g.lineWidth = fs * 0.28; g.strokeStyle = 'rgba(255,255,255,.95)'; g.strokeText(t, tx, ty); g.fillStyle = '#20223a'; g.fillText(t, tx, ty) }
-  label('U ↑', x + s * 0.05, y + s * 0.11); label('100 m', x + s * 0.05, y + s * 0.88)
+  label('U ↑', x + s * 0.05, y + s * 0.11); label(sb + ' m', x + s * 0.05, y + s * 0.88)
+  if (p._approx) label('Lokasi perkiraan', x + s * 0.27, y + s * 0.11)
   g.fillStyle = '#fff'; g.fillRect(x + s * 0.05 - 1, y + s * 0.91 - 1, bar + 2, s * 0.018 + 2); g.fillStyle = '#20223a'; g.fillRect(x + s * 0.05, y + s * 0.91, bar, s * 0.018)
   g.restore(); g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = Math.max(1.5, s * 0.01); g.beginPath(); g.roundRect(x, y, s, s, s * 0.08); g.stroke()
 }
@@ -182,13 +193,20 @@ function paint (img, p, o, ctx, canvas, maxW = 4000, size) {
   const g = canvas.getContext('2d'); g.clearRect(0, 0, W, H); if (img) g.drawImage(img, 0, 0, W, H)
   const short = Math.min(W, H), m = Math.round(short * 0.03)
   // elemen
-  const els = [o.compass ? 'compass' : '', o.inset && p.lat != null ? 'inset' : '', o.logo && logoImg.naturalWidth ? 'logo' : ''].filter(Boolean)
+  const els = [o.compass ? 'compass' : '', o.inset && (p.lat != null || p._live) ? 'inset' : '', o.logo && logoImg.naturalWidth ? 'logo' : ''].filter(Boolean)
   const es = Math.round(short * o.elSize / 100), gap = Math.round(es * 0.08)
   let ex = o.elPos[1] === 'r' ? W - m - es : m
   const ey = o.elPos[0] === 't' ? m : H - m - es
   for (const k of els) {
     if (k === 'compass') drawCompass(g, ex, ey, es, p.heading)
-    if (k === 'inset') drawInset(g, ex, ey, es, p, o.insetZoom, p._snapImg)
+    if (k === 'inset') {
+      const q = p.lat != null ? p : p._near ? { ...p, ...p._near, _approx: true } : null
+      if (q) drawInset(g, ex, ey, es, q, o.insetZoom, p._snapImg)
+      else { // kamera langsung, GPS belum terkunci
+        g.save(); g.fillStyle = 'rgba(20,22,48,.55)'; g.strokeStyle = 'rgba(255,255,255,.8)'; g.lineWidth = Math.max(1.5, es * 0.01); g.beginPath(); g.roundRect(ex, ey, es, es, es * 0.08); g.fill(); g.stroke()
+        g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '600 ' + es * 0.1 + 'px Roboto, Arial, sans-serif'; g.fillText('Peta inset', ex + es / 2, ey + es * 0.42); g.fillText('menunggu GPS…', ex + es / 2, ey + es * 0.58); g.restore()
+      }
+    }
     if (k === 'logo') { const z = es / Math.max(logoImg.naturalWidth, logoImg.naturalHeight); g.drawImage(logoImg, ex + (es - logoImg.naturalWidth * z) / 2, ey + (es - logoImg.naturalHeight * z) / 2, logoImg.naturalWidth * z, logoImg.naturalHeight * z) }
     ex += (o.elPos[1] === 'r' ? -1 : 1) * (es + gap)
   }

@@ -114,6 +114,7 @@ function go (k) {
   if (k === 'mapview') setTimeout(() => { map.resize(); layoutMap() }, 0)
   if (k === 'library') renderDocs()
   if (k === 'dash' || k === 'recap') renderData()
+  if (k === 'mapview' && map && S.follow && S.fix && map.zoom < 14 && !(S.pdfLayer && !S.pdfLayer.geo)) map.setView(S.fix.lat, S.fix.lon, 17) // GPS terkunci saat di halaman lain
   if (k === 'camera') { renderCats(); setTimeout(layoutCam, 0); refreshLiveSnap() } else { S.linkMark = null; if (S.revisit) S.revisit.capture = false }
   Survey.camBanner()
   const el = $(k); if (el && k !== 'mapview') el.scrollTop = 0
@@ -143,6 +144,8 @@ let watchId = null
 function startGPS () {
   if (!navigator.geolocation) { S.gpsErr = 'Perangkat tidak mendukung GPS'; return renderPanel() }
   if (watchId != null) navigator.geolocation.clearWatch(watchId)
+  // posisi perkiraan (jaringan) hanya untuk menampilkan peta inset sambil menunggu GPS; tidak pernah dipakai sebagai koordinat foto
+  if (!S.fix) navigator.geolocation.getCurrentPosition(p => { S.near = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }; if (page === 'camera') { refreshLiveSnap(); drawCamOver() } }, () => {}, { enableHighAccuracy: false, maximumAge: 300000, timeout: 20000 })
   watchId = navigator.geolocation.watchPosition(p => {
     const c = p.coords
     onFix({ lat: c.latitude, lon: c.longitude, acc: c.accuracy, alt: c.altitude, t: p.timestamp || Date.now(), speed: c.speed, heading: c.heading }, 'web')
@@ -292,7 +295,7 @@ function initMap () {
   map.onMove = m => { updateScale(m); clearTimeout(m._sv); m._sv = setTimeout(() => { if (!S.pdfLayer || S.pdfLayer.geo) Prefs.set('view', { lat: m.lat, lon: m.lon, zoom: m.zoom }) }, 800) }
   map.onUserMove = () => { if (S.follow) { S.follow = false; $('followBtn').classList.remove('on') } }
   map.onTap = onMapTap
-  map.onRotate = b => { $('north').querySelector('svg').style.transform = b ? 'rotate(' + (-b).toFixed(1) + 'deg)' : '' }
+  map.onRotate = b => { $('north').querySelector('svg').style.transform = b ? 'rotate(' + (-b).toFixed(1) + 'deg)' : ''; $('north').querySelectorAll('text').forEach(t => t.setAttribute('transform', 'rotate(' + b.toFixed(1) + ' ' + t.dataset.c + ')')) }
   map.onUserRotate = () => { if (S.headUp) { S.headUp = false; $('north').classList.remove('headup') } }
   map.onLongPress = (sx, sy, ll) => { if (!S.measuring && !S.tie && !(S.pdfLayer && !S.pdfLayer.geo)) pointMenu(ll) }
   new ResizeObserver(layoutMap).observe($('panel'))
@@ -558,7 +561,8 @@ function drawCamOver (now) {
   const c = $('camOver'), r = $('frame').getBoundingClientRect(); if (!r.width || !S.proj) return
   const dpr = Math.min(2, window.devicePixelRatio || 1), f = S.fix, a = cats.active
   const p = { cat: cats.cats[a], code: nextCode(a), lat: f ? f.lat : null, lon: f ? f.lon : null, acc: f ? f.acc : null, alt: f ? f.alt : null, heading: camHeading(), epoch: Date.now(), note: '', extra: {} }
-  if (liveSnap && f) p._snapImg = { img: liveSnap.canvas, lat: liveSnap.lat, lon: liveSnap.lon, span: liveSnap.span }
+  p._live = true; if (!f && S.near) p._near = { lat: S.near.lat, lon: S.near.lon }
+  if (liveSnap && (f || S.near)) p._snapImg = { img: liveSnap.canvas, lat: liveSnap.lat, lon: liveSnap.lon, span: liveSnap.span }
   const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr)
   if (!devRot) return Stamp.paint(null, p, Stamp.pref, ctx(), c, 0, { w: W, h: H })
   // HP dipegang mendatar: info geotag disusun untuk foto lanskap lalu diputar agar terbaca
@@ -571,7 +575,7 @@ function drawCamOver (now) {
 let camOffCanvas = null
 // Peta dasar peta inset untuk posisi sekarang (diperbarui saat berpindah)
 async function refreshLiveSnap () {
-  const o = Stamp.pref, f = S.fix
+  const o = Stamp.pref, f = S.fix || S.near
   if (!o.inset || !f || liveSnapBusy || Stamp.insetBase() === 'none') return
   const span = 800 / o.insetZoom * 1.5, base = Stamp.insetBase()
   if (liveSnap && liveSnap.base === base && Math.abs(liveSnap.span - span) < 1 && Geo.dist(liveSnap, f) < span * 0.12) return
